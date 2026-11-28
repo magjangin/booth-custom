@@ -4,15 +4,33 @@ import { BoothItemDetail, BoothMusicItem } from "./types.js";
 
 const DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
+// 보컬 유형 판별 정규식
+const VOCALOID_REGEX = /初音ミク|重音テト|鏡音|巡音|Megpoid|GUMI|IA|カゲプロ|vocaloid|ボカロ|KAITO|MEIKO/i;
+const AI_SYNTH_REGEX = /Synthesizer\s*V|SynthV|可不|花隈千冬|小春六花|夏色花梨|重音テトSV|NEUTRINO|CeVIO|VoiSona|星界|裏命|狐子/i;
+const HUMAN_VOCAL_REGEX = /歌：|Vocal：|Vo：|歌唱|ボーカル|シンガー|歌ってみた|フィーチャリング|feat\.|VTuber|Vsinger|オリジナル曲|シングル|EP/i;
+const OFF_VOCAL_REGEX = /off\s*vocal|インスト|inst|カラオケ|伴奏|オケ音源|karaoke/i;
+
+// 순수 악기/효과음 (보컬 단서가 없을 때 걸러내기 위한 단서)
+const BGM_SE_REGEX = /^(?=.*(?:BGM素材|効果音|SE素材|環境音|ジングル))(?!(?:.*(?:ボーカル|歌|Vo|ミク|テト|Vocal|歌唱))).*$/i;
+
+function detectVocalType(text: string): "Vocaloid" | "Human" | "AI/SynthV" | "Instrumental" | "Unknown" {
+  if (VOCALOID_REGEX.test(text)) return "Vocaloid";
+  if (AI_SYNTH_REGEX.test(text)) return "AI/SynthV";
+  if (HUMAN_VOCAL_REGEX.test(text)) return "Human";
+  if (BGM_SE_REGEX.test(text)) return "Instrumental";
+  return "Unknown";
+}
+
 /**
  * BOOTH(pixiv) 음악 카테고리 검색:
- * 가격 필터(maxPrice), 정렬, 키워드로 저렴한 보컬로이드 패키지 및 인디 오리지널 곡 발굴
+ * 보컬 곡(보컬로이드/버튜버/가창곡) 위주로 검색 및 우선 필터링
  */
 export async function searchBoothMusic(
   keyword: string,
   maxPrice: number = 500,
   sort: "new" | "price_asc" | "popular" = "new",
-  limit: number = 12
+  limit: number = 12,
+  vocalOnly: boolean = true
 ): Promise<BoothMusicItem[]> {
   const items: BoothMusicItem[] = [];
 
@@ -20,8 +38,15 @@ export async function searchBoothMusic(
   if (sort === "price_asc") sortParam = "price_asc";
   else if (sort === "popular") sortParam = "wish_list_count";
 
-  // 음악 카테고리(音楽) 검색 URL
-  const query = `${keyword} 音楽`;
+  // 보컬 위주 검색일 경우 쿼리에 보컬 관련 키워드를 지능적으로 보강
+  let query = keyword;
+  const hasVocalKeyword = /ボーカル|歌|初音ミク|ボカロ|VTuber|Vsinger|Vocal/i.test(keyword);
+  if (vocalOnly && !hasVocalKeyword) {
+    query = `${keyword} 歌 ボーカル 音楽`;
+  } else {
+    query = `${keyword} 音楽`;
+  }
+
   const url = `https://booth.pm/ja/search/${encodeURIComponent(query)}?max_price=${maxPrice}&sort=${sortParam}`;
 
   try {
@@ -36,7 +61,7 @@ export async function searchBoothMusic(
     const $ = cheerio.load(res.data);
 
     $(".item-card__wrap").each((_, wrap) => {
-      if (items.length >= limit) return false;
+      if (items.length >= limit * 2) return false; // 필터링 고려하여 넉넉히 수집
 
       // 1. 아이템 상세 링크 및 제목 찾기
       let itemUrl = "";
@@ -79,7 +104,21 @@ export async function searchBoothMusic(
 
       const isFree = numericPrice === 0 || rawPrice.includes("무료");
 
-      // 4. 썸네일
+      // 4. 보컬 감지 및 판별
+      const fullItemText = `${title} ${wrapText}`;
+      const vocalType = detectVocalType(fullItemText);
+      const isVocal = vocalType !== "Instrumental" && (
+        vocalType !== "Unknown" ||
+        /歌|ボーカル|vocal|vo\.|曲|シングル|ep|アルバム/i.test(fullItemText)
+      );
+      const hasOffVocal = OFF_VOCAL_REGEX.test(fullItemText);
+
+      // vocalOnly 옵션이 활성화된 경우 순수 악기/효과음 제외
+      if (vocalOnly && (vocalType === "Instrumental" || (!isVocal && BGM_SE_REGEX.test(fullItemText)))) {
+        return;
+      }
+
+      // 5. 썸네일
       const thumb = $(wrap).find("[data-original]").attr("data-original") ||
         $(wrap).find("img").attr("src") || "";
 
@@ -98,20 +137,33 @@ export async function searchBoothMusic(
           shopUrl,
           itemUrl,
           thumbnailUrl: thumb,
-          category: "music"
+          category: "music",
+          isVocal,
+          vocalType,
+          hasOffVocal
         });
       }
     });
+
+    // 보컬 우선 정렬 (보컬 곡이 상단에 오도록)
+    if (vocalOnly) {
+      items.sort((a, b) => {
+        if (a.isVocal && !b.isVocal) return -1;
+        if (!a.isVocal && b.isVocal) return 1;
+        return 0;
+      });
+    }
+
   } catch (error: any) {
     // console.error("BOOTH search error:", error.message);
   }
 
-  return items;
+  return items.slice(0, limit);
 }
 
 /**
  * BOOTH 상품 상세 페이지 정밀 크롤링:
- * 오프보컬(inst) 포함 여부, 상업 이용, 스트리밍(방송) 사용 가능 여부, 이용 규약 분석
+ * 보컬 유무 및 유형, 오프보컬(inst) 포함 여부, 상업 이용, 스트리밍(방송) 사용 가능 여부, 이용 규약 분석
  */
 export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail> {
   const detail: BoothItemDetail = {
@@ -120,6 +172,9 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
     price: "",
     shopName: "",
     descriptionSnippet: "",
+    isVocal: false,
+    vocalType: "Unknown",
+    vocalClues: [],
     hasOffVocal: false,
     audioFormats: [],
     commercialUse: "CheckDescription",
@@ -145,20 +200,41 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
     detail.shopName = $(".shop-name").text().trim() || $("title").text().split(" - ")[1] || "";
 
     const descText = $(".description").text().trim() || $("body").text();
-    detail.descriptionSnippet = descText.slice(0, 300).replace(/\s+/g, " ") + "...";
+    detail.descriptionSnippet = descText.slice(0, 350).replace(/\s+/g, " ") + "...";
 
-    // 1. 오프보컬(오케스트라/inst) 포함 여부
-    if (/off\s*vocal|インスト|inst|カラオケ|伴奏|オケ音源/i.test(descText)) {
-      detail.hasOffVocal = true;
-      detail.termsClues.push("오프보컬(Off Vocal/Inst/반주) 수록 확인");
+    const fullAnalysisText = `${detail.title} ${descText}`;
+
+    // 1. 보컬 유무 및 보컬 유형 판별
+    detail.vocalType = detectVocalType(fullAnalysisText);
+
+    if (VOCALOID_REGEX.test(fullAnalysisText)) {
+      detail.vocalClues.push("보컬로이드(하츠네 미쿠/테토 등) 보컬 곡");
+    }
+    if (AI_SYNTH_REGEX.test(fullAnalysisText)) {
+      detail.vocalClues.push("Synthesizer V / CeVIO 음성 합성 보컬 곡");
+    }
+    if (HUMAN_VOCAL_REGEX.test(fullAnalysisText)) {
+      detail.vocalClues.push("버튜버 / 인디 아티스트 가창 보컬 트랙");
     }
 
-    // 2. 포맷 감지
+    detail.isVocal = detail.vocalType !== "Instrumental" && (
+      detail.vocalClues.length > 0 ||
+      /歌|ボーカル|vocal|歌唱|歌入り/i.test(fullAnalysisText)
+    );
+
+    // 2. 오프보컬(오케스트라/inst) 포함 여부
+    if (OFF_VOCAL_REGEX.test(fullAnalysisText)) {
+      detail.hasOffVocal = true;
+      detail.vocalClues.push("오프보컬(Off Vocal/Inst/노래방 반주) 수록 확인");
+      detail.termsClues.push("노래 커버/2차 창작 영상 제작용 반주 음원 제공");
+    }
+
+    // 3. 오디오 포맷 감지
     if (/wav/i.test(descText)) detail.audioFormats.push("WAV");
     if (/mp3/i.test(descText)) detail.audioFormats.push("MP3");
     if (/flac/i.test(descText)) detail.audioFormats.push("FLAC");
 
-    // 3. 상업적 이용 및 규약
+    // 4. 상업적 이용 및 규약
     if (/商用利用可|営利利用可|商用OK/i.test(descText)) {
       detail.commercialUse = "Allowed";
       detail.termsClues.push("상업적 이용 허용(商用利用OK)");
@@ -167,16 +243,16 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
       detail.termsClues.push("상업적 이용 금지(非営利のみ)");
     }
 
-    // 4. 방송 및 스트리밍 송출
+    // 5. 방송 및 스트리밍 송출
     if (/配信(での)?使用(OK|可)|配信BGM|動画BGM(OK|可)|YouTube(での)?使用(OK|可)/i.test(descText)) {
       detail.streamingUse = "Allowed";
-      detail.termsClues.push("유튜브 영상 및 스트리밍 방송 BGM 사용 허용");
+      detail.termsClues.push("유튜브 영상 및 스트리밍 방송 송출 허용");
     } else if (/配信での使用禁止|動画使用不可/i.test(descText)) {
       detail.streamingUse = "Prohibited";
-      detail.termsClues.push("영상 및 방송 송출 BGM 사용 금지");
+      detail.termsClues.push("영상 및 방송 송출 사용 금지");
     }
 
-    // 5. 크레딧 표기
+    // 6. 크레딧 표기
     if (/クレジット表記不要|クレジット任意/i.test(descText)) {
       detail.creditRequirement = "Optional";
       detail.termsClues.push("크레딧 표기 불필요(任意)");
@@ -186,14 +262,18 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
     }
 
     // 종합 요약
+    const vocalDesc = detail.isVocal
+      ? `보컬 곡 (${detail.vocalType})`
+      : "악기/인스트루멘탈 트랙";
+    const instDesc = detail.hasOffVocal ? " [오프보컬 반주 포함]" : "";
+
     detail.summary = `[${detail.title}] 가격: ${detail.price || "무료/확인필요"} | 샵: ${detail.shopName}. ` +
-      (detail.hasOffVocal ? "오프보컬(반주) 포함됨. " : "보컬 트랙. ") +
-      `상업이용: ${detail.commercialUse}, 방송BGM: ${detail.streamingUse}`;
+      `${vocalDesc}${instDesc}. 상업이용: ${detail.commercialUse}, 방송송출: ${detail.streamingUse}`;
 
     if (detail.commercialUse === "Allowed" || detail.streamingUse === "Allowed") {
-      detail.recommendation = "유튜브 영상, 커버곡 반주, 인디 게임 BGM으로 안심하고 사용하기에 적합합니다.";
+      detail.recommendation = "유튜브 영상, 커버곡 가창 반주, 인디 방송 BGM으로 안심하고 사용하기에 매우 적합합니다.";
     } else {
-      detail.recommendation = "상세 설명란의 개별 이용 규약을 확인하거나 비영리 용도로 사용을 권장합니다.";
+      detail.recommendation = "상세 설명란의 개별 이용 규약을 확인하거나 비영리/개인 감상 용도로 사용을 권장합니다.";
     }
 
   } catch (error: any) {

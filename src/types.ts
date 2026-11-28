@@ -9,6 +9,9 @@ export interface BoothMusicItem {
   itemUrl: string;
   thumbnailUrl?: string;
   category: string;
+  isVocal: boolean;
+  vocalType: "Vocaloid" | "Human" | "AI/SynthV" | "Instrumental" | "Unknown";
+  hasOffVocal?: boolean;
 }
 
 export interface BoothItemDetail {
@@ -17,6 +20,9 @@ export interface BoothItemDetail {
   price: string;
   shopName: string;
   descriptionSnippet: string;
+  isVocal: boolean;
+  vocalType: "Vocaloid" | "Human" | "AI/SynthV" | "Instrumental" | "Unknown";
+  vocalClues: string[];
   hasOffVocal: boolean;
   audioFormats: string[];
   commercialUse: "Allowed" | "Prohibited" | "Conditional" | "CheckDescription";
