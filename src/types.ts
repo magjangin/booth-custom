@@ -2,6 +2,8 @@ import type { LibraryScanSummary } from "./localLibrary.js";
 
 export type DistributionType = "digital_only" | "digital_and_physical" | "physical_only" | "unknown";
 
+export type BoothMusicSubCategory = "all" | "vocaloid" | "general" | "game";
+
 export interface BoothMusicItem {
   id: string;
   title: string;

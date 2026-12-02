@@ -1,7 +1,7 @@
 import axios from "axios";
 import * as cheerio from "cheerio";
 import { filterOwnedItems, scanOwnedLibrary } from "./localLibrary.js";
-import { BoothItemDetail, BoothMusicItem, BoothSearchResult, BoothTrackInfo, DistributionType } from "./types.js";
+import { BoothItemDetail, BoothMusicItem, BoothMusicSubCategory, BoothSearchResult, BoothTrackInfo, DistributionType } from "./types.js";
 
 const DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
@@ -22,11 +22,29 @@ function setBoundedCache<T>(cache: Map<string, T>, key: string, value: T, maxSiz
   cache.set(key, value);
 }
 
+const SUBCATEGORY_SLUG: Record<BoothMusicSubCategory, string> = {
+  all: "音楽",
+  vocaloid: "ボカロ",
+  general: "音楽一般",
+  game: "ゲーム音楽"
+};
+
 // 보컬 유형 판별 정규식 (영단어 Piano/Illustration 오탐 방지를 위해 IA는 단어 경계 적용)
 const VOCALOID_REGEX = /初音ミク|重音テト|鏡音|巡音|Megpoid|GUMI|(?<![a-zA-Z])IA(?![a-zA-Z])|カゲプロ|vocaloid|ボカロ|KAITO|MEIKO/i;
-const AI_SYNTH_REGEX = /Synthesizer\s*V|SynthV|可不|花隈千冬|小春六花|夏色花梨|重音テトSV|NEUTRINO|CeVIO|VoiSona|星界|裏命|狐子/i;
+const AI_SYNTH_REGEX = /Synthesizer\s*V|SynthV|可不|花隈千冬|小春六花|夏色花梨|重音テトSV|NEUTRINO|CeVIO|VoiSona|星界|裏命|狐子|雨衣|双葉湊音|知声|羽累|機流音/i;
 const HUMAN_VOCAL_REGEX = /歌：|Vocal：|Vo：|歌唱|ボーカル|シンガー|歌ってみた|フィーチャリング|feat\.|VTuber|Vsinger|オリジナル曲|シングル|EP|東方ボーカル|女性ボーカル|男性ボーカル|歌あり|歌入り|On\s*Vocal|ボーカルアレンジ/i;
-const OFF_VOCAL_REGEX = /off\s*vocal|インスト|\binst\.?\b|カラオケ|伴奏|オケ音源|karaoke/i;
+const OFF_VOCAL_REGEX = /off\s*vocal|オフボーカル|インスト|\binst\.?\b|カラオケ|伴奏|オケ音源|karaoke/i;
+const OFF_VOCAL_BONUS_REGEX = /(?:off\s*vocal|オフボーカル|インスト|\binst\.?|カラオケ|伴奏)\s*(?:付|付き|あり|有り|入|入り|含|収録|同梱|付属)/i;
+const HAS_MAIN_VOCAL_HINT_REGEX = /ボーカル入り|歌入り|歌あり|on\s*vocal|歌唱版|フル(?:版|音源|ver)/i;
+const OFF_VOCAL_ONLY_REGEX = /(?:^|[\s\-–—_(/【\[「『&＆・])(?:off\s*vocal|オフボーカル|カラオケ音源?|伴奏音源?|インスト音源?|instrumental\s*(?:ver\.?|only)?)(?:$|[\s\-–—_)/】\]」』&＆・]|bgm|のみ|版|ver)/i;
+
+export function isOffVocalOnlyTitle(title: string): boolean {
+  if (!title) return false;
+  if (OFF_VOCAL_BONUS_REGEX.test(title) || HAS_MAIN_VOCAL_HINT_REGEX.test(title)) {
+    return false;
+  }
+  return OFF_VOCAL_ONLY_REGEX.test(title);
+}
 
 // 순수 악기/효과음 (보컬 단서가 없을 때 걸러내기 위한 단서)
 const BGM_SE_REGEX = /^(?=.*(?:BGM素材|効果音|SE素材|環境音|ジングル|インストのみ|instrumental\s*only))(?!(?:.*(?:ボーカル|歌|Vo|ミク|テト|Vocal|歌唱))).*$/i;
@@ -154,11 +172,13 @@ async function fetchBoothSearchPage(
   sortParam: string,
   limit: number,
   vocalOnly: boolean,
-  digitalOnly: boolean
+  digitalOnly: boolean,
+  subCategory: BoothMusicSubCategory = "all"
 ): Promise<BoothMusicItem[]> {
   const digitalParam = digitalOnly ? "&type=digital" : "";
-  // 리다이렉트 없는 정규 경로(/ja/browse/音楽) + in_stock=true로 검색당 1회 HTTP 요청만 수행
-  const url = `https://booth.pm/ja/browse/%E9%9F%B3%E6%A5%BD?q=${encodeURIComponent(query)}&max_price=${maxPrice}&sort=${sortParam}${digitalParam}&in_stock=true`;
+  const categorySlug = SUBCATEGORY_SLUG[subCategory] || "音楽";
+  // 리다이렉트 없는 정규 경로(/ja/browse/{카테고리}) + in_stock=true로 검색당 1회 HTTP 요청만 수행
+  const url = `https://booth.pm/ja/browse/${encodeURIComponent(categorySlug)}?q=${encodeURIComponent(query)}&max_price=${maxPrice}&sort=${sortParam}${digitalParam}&in_stock=true`;
 
   const res = await axios.get(url, {
     headers: {
@@ -225,15 +245,19 @@ async function fetchBoothSearchPage(
     }
     const isFree = numericPrice === 0;
 
+    const offVocalOnly = isOffVocalOnlyTitle(title);
+    const cleanedTitleForVocal = title.replace(/off\s*vocal|オフボーカル/gi, " ");
+    const cleanedFullText = `${cleanedTitleForVocal} ${wrapText.replace(/off\s*vocal|オフボーカル/gi, " ")}`;
     const fullItemText = `${title} ${wrapText}`;
-    const vocalType = detectVocalType(fullItemText);
-    const isVocal = vocalType !== "Instrumental" && (
-      vocalType !== "Unknown" ||
-      /歌|ボーカル|vocal|vo\.|曲|シングル|ep|アルバム|feat\./i.test(fullItemText)
-    );
-    const hasOffVocal = OFF_VOCAL_REGEX.test(fullItemText);
 
-    if (vocalOnly && (vocalType === "Instrumental" || (!isVocal && BGM_SE_REGEX.test(fullItemText)))) {
+    let vocalType: BoothMusicItem["vocalType"] = offVocalOnly ? "Instrumental" : detectVocalType(cleanedFullText);
+    const isVocal = !offVocalOnly && vocalType !== "Instrumental" && (
+      vocalType !== "Unknown" ||
+      /歌|ボーカル|vocal|vo\.|曲|シングル|ep|アルバム|feat\./i.test(cleanedFullText)
+    );
+    const hasOffVocal = offVocalOnly || OFF_VOCAL_REGEX.test(fullItemText);
+
+    if (vocalOnly && (offVocalOnly || vocalType === "Instrumental" || (!isVocal && BGM_SE_REGEX.test(fullItemText)))) {
       return;
     }
 
@@ -304,10 +328,12 @@ export async function searchBoothMusicWithMeta(
   vocalOnly: boolean = true,
   digitalOnly: boolean = true,
   excludeOwned: boolean = true,
-  libraryDir?: string
+  libraryDir?: string,
+  subCategory: BoothMusicSubCategory = "all"
 ): Promise<BoothSearchResult> {
   const cleanLimit = Math.max(1, Math.min(Math.trunc(limit) || 12, 20));
   const cleanMaxPrice = Math.max(0, Math.trunc(maxPrice ?? 500));
+  const cleanKeyword = keyword.trim();
 
   // 가장 먼저 로컬 보유 음원 라이브러리 선조회(인덱스 워밍업)
   if (excludeOwned) {
@@ -318,7 +344,7 @@ export async function searchBoothMusicWithMeta(
     const { kept, libraryScan } = filterOwnedItems(rawPool, it => it.itemUrl, {
       excludeOwned,
       libraryDir,
-      query: keyword
+      query: cleanKeyword
     });
     let finalPool = kept;
     if (digitalOnly) {
@@ -334,7 +360,7 @@ export async function searchBoothMusicWithMeta(
     };
   };
 
-  const cacheKey = `${keyword.trim().toLowerCase()}::${cleanMaxPrice}::${sort}::${cleanLimit}::${vocalOnly}::${digitalOnly}`;
+  const cacheKey = `${cleanKeyword.toLowerCase()}::${cleanMaxPrice}::${sort}::${cleanLimit}::${vocalOnly}::${digitalOnly}::${subCategory}`;
 
   const cached = searchCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
@@ -345,15 +371,9 @@ export async function searchBoothMusicWithMeta(
   if (sort === "new") sortParam = "new";
   else if (sort === "price_asc") sortParam = "price_asc";
 
-  const hasVocalKeyword = /ボーカル|歌|初音ミク|ボカロ|VTuber|Vsinger|Vocal/i.test(keyword);
-  const primaryQuery = (vocalOnly && !hasVocalKeyword) ? `${keyword} ボーカル` : keyword;
-
   try {
-    let pool = await fetchBoothSearchPage(primaryQuery, cleanMaxPrice, sortParam, cleanLimit, vocalOnly, digitalOnly);
-    // 과도한 키워드 보강으로 0건인 경우 원본 키워드로 1회 폴백 검색
-    if (pool.length === 0 && primaryQuery !== keyword) {
-      pool = await fetchBoothSearchPage(keyword, cleanMaxPrice, sortParam, cleanLimit, vocalOnly, digitalOnly);
-    }
+    // 사용자가 입력한 원본 키워드 그대로 검색(임의 'ボーカル' 덧붙이기 제거)
+    const pool = await fetchBoothSearchPage(cleanKeyword, cleanMaxPrice, sortParam, cleanLimit, vocalOnly, digitalOnly, subCategory);
     setBoundedCache(searchCache, cacheKey, { fetchedAt: Date.now(), items: pool }, MAX_SEARCH_CACHE);
     return applyPostFilter(pool, false);
   } catch (error: any) {
@@ -376,36 +396,46 @@ export async function searchBoothMusic(
   vocalOnly: boolean = true,
   digitalOnly: boolean = true,
   excludeOwned: boolean = true,
-  libraryDir?: string
+  libraryDir?: string,
+  subCategory: BoothMusicSubCategory = "all"
 ): Promise<BoothMusicItem[]> {
-  const res = await searchBoothMusicWithMeta(keyword, maxPrice, sort, limit, vocalOnly, digitalOnly, excludeOwned, libraryDir);
+  const res = await searchBoothMusicWithMeta(keyword, maxPrice, sort, limit, vocalOnly, digitalOnly, excludeOwned, libraryDir, subCategory);
   return res.items;
 }
 
 function applyLicenseAndVocalAnalysis(detail: BoothItemDetail, descText: string, extraText: string) {
   const fullAnalysisText = `${detail.title} ${descText} ${extraText}`;
+  const offVocalOnly = isOffVocalOnlyTitle(detail.title);
 
-  detail.vocalType = detectVocalType(fullAnalysisText);
-
-  if (VOCALOID_REGEX.test(fullAnalysisText)) {
-    detail.vocalClues.push("보컬로이드(하츠네 미쿠/테토 등) 보컬 곡");
-  }
-  if (AI_SYNTH_REGEX.test(fullAnalysisText)) {
-    detail.vocalClues.push("Synthesizer V / CeVIO 음성 합성 보컬 곡");
-  }
-  if (HUMAN_VOCAL_REGEX.test(fullAnalysisText)) {
-    detail.vocalClues.push("버튜버 / 인디 아티스트 / 동인 가창 보컬 트랙");
-  }
-
-  detail.isVocal = detail.vocalType !== "Instrumental" && (
-    detail.vocalClues.length > 0 ||
-    /歌|ボーカル|vocal|歌唱|歌入り|歌あり/i.test(fullAnalysisText)
-  );
-
-  if (OFF_VOCAL_REGEX.test(fullAnalysisText)) {
+  if (offVocalOnly) {
+    detail.vocalType = "Instrumental";
+    detail.isVocal = false;
     detail.hasOffVocal = true;
-    detail.vocalClues.push("오프보컬(Off Vocal/Inst/노래방 반주) 수록 확인");
+    detail.vocalClues.push("오프보컬(Off Vocal/반주 전용) 음원");
     detail.termsClues.push("노래 커버/2차 창작 영상 제작용 반주 음원 제공");
+  } else {
+    detail.vocalType = detectVocalType(fullAnalysisText);
+
+    if (VOCALOID_REGEX.test(fullAnalysisText)) {
+      detail.vocalClues.push("보컬로이드(하츠네 미쿠/테토 등) 보컬 곡");
+    }
+    if (AI_SYNTH_REGEX.test(fullAnalysisText)) {
+      detail.vocalClues.push("Synthesizer V / CeVIO / VoiSona 음성 합성 보컬 곡");
+    }
+    if (HUMAN_VOCAL_REGEX.test(fullAnalysisText)) {
+      detail.vocalClues.push("버튜버 / 인디 아티스트 / 동인 가창 보컬 트랙");
+    }
+
+    detail.isVocal = detail.vocalType !== "Instrumental" && (
+      detail.vocalClues.length > 0 ||
+      /歌|ボーカル|vocal|歌唱|歌入り|歌あり/i.test(fullAnalysisText)
+    );
+
+    if (OFF_VOCAL_REGEX.test(fullAnalysisText)) {
+      detail.hasOffVocal = true;
+      detail.vocalClues.push("오프보컬(Off Vocal/Inst/노래방 반주) 수록 확인");
+      detail.termsClues.push("노래 커버/2차 창작 영상 제작용 반주 음원 제공");
+    }
   }
 
   if (/\bwav\b/i.test(descText)) detail.audioFormats.push("WAV");
