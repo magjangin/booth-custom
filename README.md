@@ -22,8 +22,8 @@
 
 | Tool | Parameters | 설명 |
 | :--- | :--- | :--- |
-| `search_booth_music` | `keyword` (string)<br>`maxPrice` (number, 기본: 500, 0=무료)<br>`sort` ("popular" \| "new" \| "price_asc")<br>`limit` (number)<br>`vocalOnly` (boolean, 기본: true) | BOOTH에서 보컬 곡 위주로 가성비/무료 음원 검색 및 필터링 |
-| `inspect_booth_item` | `itemUrl` (string, URL) | BOOTH 상품 페이지를 크롤링하여 보컬 유형, 오프보컬 유무, 상업/방송 BGM 규약 정밀 분석 |
+| `search_booth_music` | `keyword` (string)<br>`maxPrice` (number ≥ 0, 기본: 500, 0=무료)<br>`sort` ("popular" \| "new" \| "price_asc")<br>`limit` (1~20, 기본: 10)<br>`vocalOnly` (boolean, 기본: true) | BOOTH에서 보컬 곡 위주로 가성비/무료 음원 검색 및 필터링 (5분 캐시, 0건 시 원키워드 폴백) |
+| `inspect_booth_item` | `itemUrl` (string, `booth.pm` 도메인 URL) | BOOTH 상품 페이지를 크롤링하여 보컬 유형, 오프보컬 유무, 상업/방송 BGM 규약 정밀 분석 (`booth.pm` 외 URL 차단) |
 | `get_booth_music_presets` | *(없음)* | 0엔 보컬 팩, 버튜버 오리지널 곡, 미쿠 앨범 등 보컬 특화 프리셋 제공 |
 
 ---

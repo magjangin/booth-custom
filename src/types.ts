@@ -14,6 +14,12 @@ export interface BoothMusicItem {
   hasOffVocal?: boolean;
 }
 
+export interface BoothSearchResult {
+  items: BoothMusicItem[];
+  cached?: boolean;
+  error?: string;
+}
+
 export interface BoothItemDetail {
   url: string;
   title: string;
@@ -31,4 +37,6 @@ export interface BoothItemDetail {
   termsClues: string[];
   summary: string;
   recommendation: string;
+  cached?: boolean;
+  error?: string;
 }

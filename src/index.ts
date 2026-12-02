@@ -1,11 +1,11 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { inspectBoothItem, searchBoothMusic } from "./booth.js";
+import { inspectBoothItem, searchBoothMusicWithMeta } from "./booth.js";
 
 const server = new McpServer({
   name: "booth-music-finder-mcp",
-  version: "1.1.0"
+  version: "1.2.0"
 });
 
 // 도구 1: BOOTH 보컬 곡 위주 음악 검색
@@ -13,14 +13,20 @@ server.tool(
   "search_booth_music",
   "BOOTH(pixiv 마켓)에서 저렴한 하츠네 미쿠/보컬로이드 패키지 음원, 인디 버튜버/유튜버 오리지널 가창곡, 보컬 앨범을 보컬 곡 위주로 우선 검색하고 필터링합니다.",
   {
-    keyword: z.string().describe("검색 키워드 (예: '初音ミク', 'VTuber オリジナル曲', '歌入り アルバム', 'Synthesizer V')"),
-    maxPrice: z.number().optional().default(500).describe("최대 가격(JPY). 0으로 설정 시 완전 무료(0엔) 배포 패키지만 필터링 (기본값: 500)"),
+    keyword: z.string().min(1).describe("검색 키워드 (예: '初音ミク', 'VTuber オリジナル曲', '歌入り アルバム', 'Synthesizer V')"),
+    maxPrice: z.number().min(0).optional().default(500).describe("최대 가격(JPY). 0으로 설정 시 완전 무료(0엔) 배포 패키지만 필터링 (기본값: 500)"),
     sort: z.enum(["new", "price_asc", "popular"]).optional().default("popular").describe("정렬: 'popular'(인기순, 기본값), 'new'(최신순), 'price_asc'(가격낮은순)"),
-    limit: z.number().optional().default(10).describe("가져올 아이템 개수 (최대 20)"),
+    limit: z.number().int().min(1).max(20).optional().default(10).describe("가져올 아이템 개수 (1~20, 기본값: 10)"),
     vocalOnly: z.boolean().optional().default(true).describe("보컬/가창곡 위주로 필터링 및 우선 정렬할지 여부 (기본값: true)")
   },
   async ({ keyword, maxPrice, sort, limit, vocalOnly }) => {
-    const items = await searchBoothMusic(keyword, maxPrice, sort, limit, vocalOnly);
+    const { items, cached, error } = await searchBoothMusicWithMeta(keyword, maxPrice, sort, limit, vocalOnly);
+    if (error) {
+      return {
+        content: [{ type: "text", text: JSON.stringify({ keyword, maxPrice, sort, vocalOnly, error }, null, 2) }],
+        isError: true
+      };
+    }
     return {
       content: [
         {
@@ -30,6 +36,7 @@ server.tool(
             maxPrice,
             sort,
             vocalOnly,
+            cached: !!cached,
             totalFound: items.length,
             items: items.map(it => ({
               id: it.id,
@@ -65,7 +72,8 @@ server.tool(
           type: "text",
           text: JSON.stringify(detail, null, 2)
         }
-      ]
+      ],
+      ...(detail.error ? { isError: true } : {})
     };
   }
 );
