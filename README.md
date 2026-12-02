@@ -22,9 +22,9 @@
 
 | Tool | Parameters | 설명 |
 | :--- | :--- | :--- |
-| `search_booth_music` | `keyword` (string)<br>`maxPrice` (number ≥ 0, 기본: 500, 0=무료)<br>`sort` ("popular" \| "new" \| "price_asc")<br>`limit` (1~20, 기본: 10)<br>`vocalOnly` (boolean, 기본: true) | BOOTH에서 보컬 곡 위주로 가성비/무료 음원 검색 및 필터링 (5분 캐시, 0건 시 원키워드 폴백) |
-| `inspect_booth_item` | `itemUrl` (string, `booth.pm` 도메인 URL) | BOOTH 상품 페이지를 크롤링하여 보컬 유형, 오프보컬 유무, 상업/방송 BGM 규약 정밀 분석 (`booth.pm` 외 URL 차단) |
-| `get_booth_music_presets` | *(없음)* | 0엔 보컬 팩, 버튜버 오리지널 곡, 미쿠 앨범 등 보컬 특화 프리셋 제공 |
+| `search_booth_music` | `keyword` (string)<br>`maxPrice` (number ≥ 0, 기본: 500, 0=무료)<br>`sort` ("popular" \| "new" \| "price_asc")<br>`limit` (1~20, 기본: 10)<br>`vocalOnly` (boolean, 기본: true)<br>`digitalOnly` (boolean, 기본: true) | 검색당 1회 요청(`browse/音楽?type=digital&in_stock=true`) + 순수 DL 우선 필터로 **물리 CD 전용을 제외하고 디지털 DL 보컬 곡 우선 검색** (5분 캐시) |
+| `inspect_booth_item` | `itemUrl` (string, `booth.pm` 도메인 URL) | BOOTH 상품 JSON API + HTML로 디지털/물리 버레이션(`distributionType`), 트랙 목록, 보컬 유형, 오프보컬 유무, 상업/방송 규약 정밀 분석 (`booth.pm` 외 차단) |
+| `get_booth_music_presets` | *(없음)* | 동방 DL 보컬 어레인지, 버튜버 여성 보컬 DL, 0엔 보컬 팩, 미쿠 앨범 등 보컬 특화 프리셋 제공 |
 
 ---
 

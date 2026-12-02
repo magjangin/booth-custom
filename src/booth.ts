@@ -1,32 +1,34 @@
 import axios from "axios";
 import * as cheerio from "cheerio";
-import { BoothItemDetail, BoothMusicItem, BoothSearchResult } from "./types.js";
+import { BoothItemDetail, BoothMusicItem, BoothSearchResult, BoothTrackInfo, DistributionType } from "./types.js";
 
 const DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
-const MAX_CACHE_ENTRIES = 50;
+const MAX_SEARCH_CACHE = 50;
+const MAX_ITEM_CACHE = 100;
 const searchCache = new Map<string, { fetchedAt: number; items: BoothMusicItem[] }>();
 const inspectCache = new Map<string, { fetchedAt: number; detail: BoothItemDetail }>();
+const itemJsonCache = new Map<string, { fetchedAt: number; data: any }>();
 
-function setBoundedCache<T>(cache: Map<string, T>, key: string, value: T) {
+function setBoundedCache<T>(cache: Map<string, T>, key: string, value: T, maxSize: number) {
   if (cache.has(key)) {
     cache.delete(key);
-  } else if (cache.size >= MAX_CACHE_ENTRIES) {
+  } else if (cache.size >= maxSize) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
   cache.set(key, value);
 }
 
-// 보컬 유형 판별 정규식
-const VOCALOID_REGEX = /初音ミク|重音テト|鏡音|巡音|Megpoid|GUMI|IA|カゲプロ|vocaloid|ボカロ|KAITO|MEIKO/i;
+// 보컬 유형 판별 정규식 (영단어 Piano/Illustration 오탐 방지를 위해 IA는 단어 경계 적용)
+const VOCALOID_REGEX = /初音ミク|重音テト|鏡音|巡音|Megpoid|GUMI|(?<![a-zA-Z])IA(?![a-zA-Z])|カゲプロ|vocaloid|ボカロ|KAITO|MEIKO/i;
 const AI_SYNTH_REGEX = /Synthesizer\s*V|SynthV|可不|花隈千冬|小春六花|夏色花梨|重音テトSV|NEUTRINO|CeVIO|VoiSona|星界|裏命|狐子/i;
-const HUMAN_VOCAL_REGEX = /歌：|Vocal：|Vo：|歌唱|ボーカル|シンガー|歌ってみた|フィーチャリング|feat\.|VTuber|Vsinger|オリジナル曲|シングル|EP/i;
+const HUMAN_VOCAL_REGEX = /歌：|Vocal：|Vo：|歌唱|ボーカル|シンガー|歌ってみた|フィーチャリング|feat\.|VTuber|Vsinger|オリジナル曲|シングル|EP|東方ボーカル|女性ボーカル|男性ボーカル|歌あり|歌入り|On\s*Vocal|ボーカルアレンジ/i;
 const OFF_VOCAL_REGEX = /off\s*vocal|インスト|\binst\.?\b|カラオケ|伴奏|オケ音源|karaoke/i;
 
 // 순수 악기/효과음 (보컬 단서가 없을 때 걸러내기 위한 단서)
-const BGM_SE_REGEX = /^(?=.*(?:BGM素材|効果音|SE素材|環境音|ジングル))(?!(?:.*(?:ボーカル|歌|Vo|ミク|テト|Vocal|歌唱))).*$/i;
+const BGM_SE_REGEX = /^(?=.*(?:BGM素材|効果音|SE素材|環境音|ジングル|インストのみ|instrumental\s*only))(?!(?:.*(?:ボーカル|歌|Vo|ミク|テト|Vocal|歌唱))).*$/i;
 
 function detectVocalType(text: string): "Vocaloid" | "Human" | "AI/SynthV" | "Instrumental" | "Unknown" {
   if (VOCALOID_REGEX.test(text)) return "Vocaloid";
@@ -53,55 +55,161 @@ export function assertValidBoothUrl(rawUrl: string): URL {
   return parsed;
 }
 
+export async function fetchBoothItemJson(itemId: string): Promise<any | null> {
+  if (!/^\d+$/.test(itemId)) return null;
+  const cached = itemJsonCache.get(itemId);
+  if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+    return cached.data;
+  }
+  try {
+    const res = await axios.get(`https://booth.pm/ja/items/${itemId}.json`, {
+      headers: {
+        "User-Agent": DEFAULT_USER_AGENT,
+        "Accept-Language": "ja-JP,ja;q=0.9,ko;q=0.8,en;q=0.7"
+      },
+      timeout: 15000
+    });
+    if (res.data && typeof res.data === "object") {
+      setBoundedCache(itemJsonCache, itemId, { fetchedAt: Date.now(), data: res.data }, MAX_ITEM_CACHE);
+      return res.data;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function analyzeVariations(itemJson: any): {
+  isDigitalAvailable: boolean;
+  distributionType: DistributionType;
+  digitalPrice?: string;
+  digitalNumericPrice: number;
+  digitalVariations: Array<{ name: string; price: number }>;
+  physicalVariationsCount: number;
+} {
+  const variations: any[] = Array.isArray(itemJson?.variations) ? itemJson.variations : [];
+  if (variations.length === 0) {
+    return {
+      isDigitalAvailable: false,
+      distributionType: "unknown",
+      digitalNumericPrice: -1,
+      digitalVariations: [],
+      physicalVariationsCount: 0
+    };
+  }
+
+  const digitalVars = variations
+    .filter(v => v && v.type === "digital")
+    .map(v => ({
+      name: v.name ? String(v.name) : "DL版",
+      price: Number.isFinite(Number(v.price)) ? Number(v.price) : -1
+    }));
+  const physicalCount = variations.filter(v => v && v.type !== "digital").length;
+
+  const isDigitalAvailable = digitalVars.length > 0;
+  let distributionType: DistributionType = "unknown";
+  if (isDigitalAvailable && physicalCount === 0) distributionType = "digital_only";
+  else if (isDigitalAvailable && physicalCount > 0) distributionType = "digital_and_physical";
+  else if (!isDigitalAvailable && physicalCount > 0) distributionType = "physical_only";
+
+  const validPrices = digitalVars.map(v => v.price).filter(p => p >= 0);
+  const minPrice = validPrices.length > 0 ? Math.min(...validPrices) : -1;
+  const digitalPrice = minPrice === 0
+    ? "0 JPY (무료)"
+    : minPrice > 0
+      ? `¥ ${minPrice.toLocaleString()}`
+      : undefined;
+
+  return {
+    isDigitalAvailable,
+    distributionType,
+    digitalPrice,
+    digitalNumericPrice: minPrice,
+    digitalVariations: digitalVars,
+    physicalVariationsCount: physicalCount
+  };
+}
+
+function flattenTracks(itemJson: any): BoothTrackInfo[] {
+  const rawTracks: any[] = Array.isArray(itemJson?.tracks) ? itemJson.tracks : [];
+  const flat: BoothTrackInfo[] = [];
+  for (const entry of rawTracks) {
+    const group = Array.isArray(entry) ? entry : [entry];
+    for (const t of group) {
+      if (!t || !t.title) continue;
+      flat.push({
+        trackNumber: Number(t.track_number) || flat.length + 1,
+        title: String(t.title),
+        ...(t.artist ? { artist: String(t.artist) } : {})
+      });
+    }
+  }
+  return flat;
+}
+
 async function fetchBoothSearchPage(
   query: string,
   maxPrice: number,
   sortParam: string,
   limit: number,
-  vocalOnly: boolean
+  vocalOnly: boolean,
+  digitalOnly: boolean
 ): Promise<BoothMusicItem[]> {
-  const items: BoothMusicItem[] = [];
-  const url = `https://booth.pm/ja/search/${encodeURIComponent(query)}?max_price=${maxPrice}&sort=${sortParam}`;
+  const digitalParam = digitalOnly ? "&type=digital" : "";
+  // 리다이렉트 없는 정규 경로(/ja/browse/音楽) + in_stock=true로 검색당 1회 HTTP 요청만 수행
+  const url = `https://booth.pm/ja/browse/%E9%9F%B3%E6%A5%BD?q=${encodeURIComponent(query)}&max_price=${maxPrice}&sort=${sortParam}${digitalParam}&in_stock=true`;
 
   const res = await axios.get(url, {
     headers: {
       "User-Agent": DEFAULT_USER_AGENT,
       "Accept-Language": "ja-JP,ja;q=0.9,ko;q=0.8,en;q=0.7"
     },
-    timeout: 10000
+    timeout: 15000
   });
 
   const $ = cheerio.load(res.data);
+  const items: Array<BoothMusicItem & { _hasDlMarker: boolean }> = [];
+  const seenIds = new Set<string>();
+  const maxCollect = Math.min(60, Math.max(limit * 3, 24));
 
   $(".item-card__wrap").each((_, wrap) => {
-    if (items.length >= limit * 2) return false;
+    if (items.length >= maxCollect) return false;
 
-    // 1. 아이템 상세 링크 및 제목 찾기
     let itemUrl = "";
     let title = "";
-    $(wrap).find("a[href*='/items/']").each((_, a) => {
-      const t = $(a).text().trim();
-      const h = $(a).attr("href") || "";
-      if (t.length > title.length) {
-        title = t;
-        itemUrl = h;
-      } else if (!itemUrl && h) {
-        itemUrl = h;
-      }
-    });
-
+    const titleLink = $(wrap).find(".item-card__title a").first();
+    if (titleLink.length) {
+      title = titleLink.text().trim();
+      itemUrl = titleLink.attr("href") || "";
+    }
+    if (!itemUrl || !title) {
+      $(wrap).find("a[href*='/items/']").each((_, a) => {
+        const t = $(a).text().trim();
+        const h = $(a).attr("href") || "";
+        if (t.length > title.length) {
+          title = t;
+          itemUrl = h;
+        } else if (!itemUrl && h) {
+          itemUrl = h;
+        }
+      });
+    }
     if (!itemUrl || !title) return;
-
     if (itemUrl.startsWith("/")) {
       itemUrl = `https://booth.pm${itemUrl}`;
     }
 
-    // 2. 샵 정보
+    const idMatch = itemUrl.match(/items\/([0-9]+)/);
+    const id = idMatch ? idMatch[1] : itemUrl;
+    if (seenIds.has(id)) return;
+
+    const category = $(wrap).find(".item-card__category").first().text().trim() || "音楽";
+    if (/効果音|SE素材|ASMR専用/i.test(category)) return;
+
     const shopLink = $(wrap).find("a[href*='.booth.pm']").first();
     const shopName = shopLink.text().trim() || "BOOTH Shop";
     const shopUrl = shopLink.attr("href") || "";
 
-    // 3. 가격 정보 (미매칭 시 무료로 오분류하지 않고 확인 필요로 처리)
     const wrapText = $(wrap).text().replace(/\s+/g, " ");
     const priceMatch = wrapText.match(/¥\s*([0-9,]+)/) || wrapText.match(/([0-9,]+)\s*JPY/);
     let rawPrice = "가격 확인 필요";
@@ -114,15 +222,13 @@ async function fetchBoothSearchPage(
       rawPrice = "0 JPY (무료)";
       numericPrice = 0;
     }
-
     const isFree = numericPrice === 0;
 
-    // 4. 보컬 감지 및 판별
     const fullItemText = `${title} ${wrapText}`;
     const vocalType = detectVocalType(fullItemText);
     const isVocal = vocalType !== "Instrumental" && (
       vocalType !== "Unknown" ||
-      /歌|ボーカル|vocal|vo\.|曲|シングル|ep|アルバム/i.test(fullItemText)
+      /歌|ボーカル|vocal|vo\.|曲|シングル|ep|アルバム|feat\./i.test(fullItemText)
     );
     const hasOffVocal = OFF_VOCAL_REGEX.test(fullItemText);
 
@@ -130,41 +236,67 @@ async function fetchBoothSearchPage(
       return;
     }
 
-    // 5. 썸네일
+    const hasCdMarker = /【CD】|CD・パッケージ版|CDのみ|送料無料|パッケージ版|郵送/i.test(title);
+    const hasDlMarker = /DL版|Digital|デジタル|データ版|ダウンロード|\bDL\b/i.test(title);
+
+    let distributionType: DistributionType = "unknown";
+    if (digitalOnly) {
+      distributionType = (hasCdMarker && !hasDlMarker) ? "digital_and_physical" : "digital_only";
+    } else if (hasDlMarker && !hasCdMarker) {
+      distributionType = "digital_only";
+    } else if (hasCdMarker && hasDlMarker) {
+      distributionType = "digital_and_physical";
+    } else if (hasCdMarker) {
+      distributionType = "physical_only";
+    }
+
     const thumb = $(wrap).find("[data-original]").attr("data-original") ||
       $(wrap).find("img").attr("src") || "";
 
-    const idMatch = itemUrl.match(/items\/([0-9]+)/);
-    const id = idMatch ? idMatch[1] : itemUrl;
-
-    if (!items.some(it => it.id === id)) {
-      items.push({
-        id,
-        title,
-        price: rawPrice,
-        numericPrice,
-        isFree,
-        shopName,
-        shopUrl,
-        itemUrl,
-        thumbnailUrl: thumb,
-        category: "music",
-        isVocal,
-        vocalType,
-        hasOffVocal
-      });
-    }
+    seenIds.add(id);
+    items.push({
+      id,
+      title,
+      price: rawPrice,
+      numericPrice,
+      isFree,
+      shopName,
+      shopUrl,
+      itemUrl,
+      thumbnailUrl: thumb,
+      category,
+      isVocal,
+      vocalType,
+      hasOffVocal,
+      isDigital: digitalOnly || hasDlMarker,
+      distributionType,
+      ...(digitalOnly ? { digitalPrice: rawPrice } : {}),
+      _hasDlMarker: hasDlMarker
+    });
   });
 
-  if (vocalOnly) {
-    items.sort((a, b) => {
-      if (a.isVocal && !b.isVocal) return -1;
-      if (!a.isVocal && b.isVocal) return 1;
-      return 0;
-    });
+  // 순수 DL 우선 필터: digital_only 항목이 limit 이상이면 CD 겸용(digital_and_physical) 제외
+  let selected = items;
+  if (digitalOnly) {
+    const pureDl = items.filter(it => it.distributionType === "digital_only");
+    if (pureDl.length >= limit) {
+      selected = pureDl;
+    }
   }
 
-  return items.slice(0, limit);
+  // 정렬: 순수 DL > CD+DL > 기타, 같은 배포 유형 내에서는 보컬 > 명시적 DL 마커 순
+  const scoreItem = (it: BoothMusicItem & { _hasDlMarker: boolean }) => {
+    let score = 0;
+    if (it.distributionType === "digital_only") score += 16;
+    else if (it.distributionType === "digital_and_physical") score += 8;
+    else if (it.isDigital) score += 4;
+    if (it.isVocal) score += 4;
+    if (it._hasDlMarker) score += 2;
+    return score;
+  };
+  selected.sort((a, b) => scoreItem(b) - scoreItem(a));
+
+  return selected.slice(0, limit).map(({ _hasDlMarker: _omit, ...rest }) => rest);
 }
 
 /**
@@ -175,11 +307,12 @@ export async function searchBoothMusicWithMeta(
   maxPrice: number = 500,
   sort: "new" | "price_asc" | "popular" = "popular",
   limit: number = 12,
-  vocalOnly: boolean = true
+  vocalOnly: boolean = true,
+  digitalOnly: boolean = true
 ): Promise<BoothSearchResult> {
   const cleanLimit = Math.max(1, Math.min(Math.trunc(limit) || 12, 20));
   const cleanMaxPrice = Math.max(0, Math.trunc(maxPrice ?? 500));
-  const cacheKey = `${keyword.trim().toLowerCase()}::${cleanMaxPrice}::${sort}::${cleanLimit}::${vocalOnly}`;
+  const cacheKey = `${keyword.trim().toLowerCase()}::${cleanMaxPrice}::${sort}::${cleanLimit}::${vocalOnly}::${digitalOnly}`;
 
   const cached = searchCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
@@ -194,12 +327,12 @@ export async function searchBoothMusicWithMeta(
   const primaryQuery = (vocalOnly && !hasVocalKeyword) ? `${keyword} ボーカル` : keyword;
 
   try {
-    let items = await fetchBoothSearchPage(primaryQuery, cleanMaxPrice, sortParam, cleanLimit, vocalOnly);
+    let items = await fetchBoothSearchPage(primaryQuery, cleanMaxPrice, sortParam, cleanLimit, vocalOnly, digitalOnly);
     // 과도한 키워드 보강으로 0건인 경우 원본 키워드로 1회 폴백 검색
     if (items.length === 0 && primaryQuery !== keyword) {
-      items = await fetchBoothSearchPage(keyword, cleanMaxPrice, sortParam, cleanLimit, vocalOnly);
+      items = await fetchBoothSearchPage(keyword, cleanMaxPrice, sortParam, cleanLimit, vocalOnly, digitalOnly);
     }
-    setBoundedCache(searchCache, cacheKey, { fetchedAt: Date.now(), items });
+    setBoundedCache(searchCache, cacheKey, { fetchedAt: Date.now(), items }, MAX_SEARCH_CACHE);
     return { items, cached: false };
   } catch (error: any) {
     const status = error?.response?.status;
@@ -218,15 +351,98 @@ export async function searchBoothMusic(
   maxPrice: number = 500,
   sort: "new" | "price_asc" | "popular" = "popular",
   limit: number = 12,
-  vocalOnly: boolean = true
+  vocalOnly: boolean = true,
+  digitalOnly: boolean = true
 ): Promise<BoothMusicItem[]> {
-  const res = await searchBoothMusicWithMeta(keyword, maxPrice, sort, limit, vocalOnly);
+  const res = await searchBoothMusicWithMeta(keyword, maxPrice, sort, limit, vocalOnly, digitalOnly);
   return res.items;
 }
 
+function applyLicenseAndVocalAnalysis(detail: BoothItemDetail, descText: string, extraText: string) {
+  const fullAnalysisText = `${detail.title} ${descText} ${extraText}`;
+
+  detail.vocalType = detectVocalType(fullAnalysisText);
+
+  if (VOCALOID_REGEX.test(fullAnalysisText)) {
+    detail.vocalClues.push("보컬로이드(하츠네 미쿠/테토 등) 보컬 곡");
+  }
+  if (AI_SYNTH_REGEX.test(fullAnalysisText)) {
+    detail.vocalClues.push("Synthesizer V / CeVIO 음성 합성 보컬 곡");
+  }
+  if (HUMAN_VOCAL_REGEX.test(fullAnalysisText)) {
+    detail.vocalClues.push("버튜버 / 인디 아티스트 / 동인 가창 보컬 트랙");
+  }
+
+  detail.isVocal = detail.vocalType !== "Instrumental" && (
+    detail.vocalClues.length > 0 ||
+    /歌|ボーカル|vocal|歌唱|歌入り|歌あり/i.test(fullAnalysisText)
+  );
+
+  if (OFF_VOCAL_REGEX.test(fullAnalysisText)) {
+    detail.hasOffVocal = true;
+    detail.vocalClues.push("오프보컬(Off Vocal/Inst/노래방 반주) 수록 확인");
+    detail.termsClues.push("노래 커버/2차 창작 영상 제작용 반주 음원 제공");
+  }
+
+  if (/\bwav\b/i.test(descText)) detail.audioFormats.push("WAV");
+  if (/\bmp3\b/i.test(descText)) detail.audioFormats.push("MP3");
+  if (/\bflac\b/i.test(descText)) detail.audioFormats.push("FLAC");
+
+  const commProhibited = /商用利用不可|商用利用禁止|非営利のみ|非商用のみ|営利目的での使用(は)?禁止|営利利用禁止/i.test(descText);
+  const commAllowed = /商用利用(可|OK|可能)|営利利用(可|OK|可能)|商用OK/i.test(descText);
+  if (commProhibited) {
+    detail.commercialUse = "Prohibited";
+    detail.termsClues.push("상업적 이용 금지(商用利用不可/非営利のみ)");
+  } else if (commAllowed) {
+    detail.commercialUse = "Allowed";
+    detail.termsClues.push("상업적 이용 허용(商用利用OK)");
+  }
+
+  const streamProhibited = /配信での使用禁止|配信禁止|動画使用不可|動画での使用禁止/i.test(descText);
+  const streamAllowed = /配信(での)?使用(OK|可|可能)|配信BGM|動画BGM(OK|可)|YouTube(での)?(使用|収益化)(OK|可|可能)|収益化(OK|可|可能)/i.test(descText);
+  if (streamProhibited) {
+    detail.streamingUse = "Prohibited";
+    detail.termsClues.push("영상 및 방송 송출 사용 금지");
+  } else if (streamAllowed) {
+    detail.streamingUse = "Allowed";
+    detail.termsClues.push("유튜브 영상 및 스트리밍 방송 송출 허용");
+  }
+
+  if (/クレジット表記(は)?不要|クレジット不要|クレジット任意/i.test(descText)) {
+    detail.creditRequirement = "Optional";
+    detail.termsClues.push("크레딧 표기 불필요(任意/不要)");
+  } else if (/クレジット(表記)?必須|クレジットを記載/i.test(descText)) {
+    detail.creditRequirement = "Required";
+    detail.termsClues.push("크레딧 표기 필수");
+  }
+
+  const distLabel = detail.distributionType === "digital_only"
+    ? "DL 전용"
+    : detail.distributionType === "digital_and_physical"
+      ? `CD+DL 병행(DL 최저가 ${detail.digitalPrice || "확인필요"})`
+      : detail.distributionType === "physical_only"
+        ? "물리 CD 전용(DL 미지원)"
+        : "배포형태 확인필요";
+  const vocalDesc = detail.isVocal ? `보컬 곡 (${detail.vocalType})` : "악기/인스트루멘탈 트랙";
+  const instDesc = detail.hasOffVocal ? " [오프보컬 반주 포함]" : "";
+
+  detail.summary = `[${detail.title}] ${distLabel} | 가격: ${detail.price || "확인필요"} | 샵: ${detail.shopName}. ` +
+    `${vocalDesc}${instDesc}. 상업이용: ${detail.commercialUse}, 방송송출: ${detail.streamingUse}`;
+
+  if (detail.distributionType === "physical_only") {
+    detail.recommendation = "이 상품은 물리 CD/굿즈 전용이며 디지털 다운로드(DL) 버레이션이 없습니다.";
+  } else if (detail.commercialUse === "Prohibited" || detail.streamingUse === "Prohibited") {
+    detail.recommendation = "상업적 이용 또는 방송 송출 제한 사항이 감지되었습니다. 상세 규약을 반드시 확인하세요.";
+  } else if (detail.commercialUse === "Allowed" || detail.streamingUse === "Allowed") {
+    detail.recommendation = "디지털 DL 가능 + 유튜브/방송 BGM으로 활용하기에 적합합니다.";
+  } else {
+    detail.recommendation = "상세 설명란의 개별 이용 규약을 확인하거나 비영리/개인 감상 용도로 사용을 권장합니다.";
+  }
+}
+
 /**
- * BOOTH 상품 상세 페이지 정밀 크롤링:
- * 보컬 유무 및 유형, 오프보컬(inst) 포함 여부, 상업 이용, 스트리밍(방송) 사용 가능 여부, 이용 규약 분석
+ * BOOTH 상품 상세 페이지 정밀 분석 (공식 JSON API 우선 + HTML 폴백):
+ * 디지털/물리 버레이션 구분, 트랙 목록, 보컬 유무 및 유형, 오프보컬 포함 여부, 이용 규약 분석
  */
 export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail> {
   const detail: BoothItemDetail = {
@@ -244,6 +460,12 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
     streamingUse: "CheckDescription",
     creditRequirement: "NotMentioned",
     termsClues: [],
+    isDigitalAvailable: false,
+    distributionType: "unknown",
+    digitalVariations: [],
+    physicalVariationsCount: 0,
+    tags: [],
+    tracks: [],
     summary: "",
     recommendation: ""
   };
@@ -262,12 +484,42 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
   }
 
   try {
+    const idMatch = itemUrl.match(/items\/(\d+)/);
+    const itemJson = idMatch ? await fetchBoothItemJson(idMatch[1]) : null;
+
+    if (itemJson) {
+      detail.title = String(itemJson.name || "");
+      detail.price = String(itemJson.price || "");
+      detail.shopName = String(itemJson.shop?.name || "");
+
+      const varInfo = analyzeVariations(itemJson);
+      detail.isDigitalAvailable = varInfo.isDigitalAvailable;
+      detail.distributionType = varInfo.distributionType;
+      if (varInfo.digitalPrice) detail.digitalPrice = varInfo.digitalPrice;
+      detail.digitalVariations = varInfo.digitalVariations;
+      detail.physicalVariationsCount = varInfo.physicalVariationsCount;
+
+      detail.tags = Array.isArray(itemJson.tags)
+        ? itemJson.tags.map((t: any) => String(t?.name || "")).filter(Boolean)
+        : [];
+      detail.tracks = flattenTracks(itemJson);
+
+      const descText = String(itemJson.description || "");
+      detail.descriptionSnippet = descText.slice(0, 350).replace(/\s+/g, " ") + (descText.length > 350 ? "..." : "");
+      const trackText = detail.tracks.map(t => `${t.title} ${t.artist || ""}`).join(" ");
+      applyLicenseAndVocalAnalysis(detail, descText, `${detail.tags.join(" ")} ${trackText}`);
+
+      setBoundedCache(inspectCache, itemUrl, { fetchedAt: Date.now(), detail }, MAX_ITEM_CACHE);
+      return { ...detail, cached: false };
+    }
+
+    // HTML 폴백
     const res = await axios.get(itemUrl, {
       headers: {
         "User-Agent": DEFAULT_USER_AGENT,
         "Accept-Language": "ja-JP,ja;q=0.9,ko;q=0.8,en;q=0.7"
       },
-      timeout: 10000
+      timeout: 15000
     });
 
     const $ = cheerio.load(res.data);
@@ -282,87 +534,9 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
     const descText = $(".description").text().trim() || $("body").text();
     detail.descriptionSnippet = descText.slice(0, 350).replace(/\s+/g, " ") + "...";
 
-    const fullAnalysisText = `${detail.title} ${descText}`;
+    applyLicenseAndVocalAnalysis(detail, descText, "");
 
-    // 1. 보컬 유무 및 보컬 유형 판별
-    detail.vocalType = detectVocalType(fullAnalysisText);
-
-    if (VOCALOID_REGEX.test(fullAnalysisText)) {
-      detail.vocalClues.push("보컬로이드(하츠네 미쿠/테토 등) 보컬 곡");
-    }
-    if (AI_SYNTH_REGEX.test(fullAnalysisText)) {
-      detail.vocalClues.push("Synthesizer V / CeVIO 음성 합성 보컬 곡");
-    }
-    if (HUMAN_VOCAL_REGEX.test(fullAnalysisText)) {
-      detail.vocalClues.push("버튜버 / 인디 아티스트 가창 보컬 트랙");
-    }
-
-    detail.isVocal = detail.vocalType !== "Instrumental" && (
-      detail.vocalClues.length > 0 ||
-      /歌|ボーカル|vocal|歌唱|歌入り/i.test(fullAnalysisText)
-    );
-
-    // 2. 오프보컬(오케스트라/inst) 포함 여부
-    if (OFF_VOCAL_REGEX.test(fullAnalysisText)) {
-      detail.hasOffVocal = true;
-      detail.vocalClues.push("오프보컬(Off Vocal/Inst/노래방 반주) 수록 확인");
-      detail.termsClues.push("노래 커버/2차 창작 영상 제작용 반주 음원 제공");
-    }
-
-    // 3. 오디오 포맷 감지 (단어 경계 적용)
-    if (/\bwav\b/i.test(descText)) detail.audioFormats.push("WAV");
-    if (/\bmp3\b/i.test(descText)) detail.audioFormats.push("MP3");
-    if (/\bflac\b/i.test(descText)) detail.audioFormats.push("FLAC");
-
-    // 4. 상업적 이용 및 규약 (금지 패턴 우선)
-    const commProhibited = /商用利用不可|商用利用禁止|非営利のみ|非商用のみ|営利目的での使用(は)?禁止|営利利用禁止/i.test(descText);
-    const commAllowed = /商用利用(可|OK|可能)|営利利用(可|OK|可能)|商用OK/i.test(descText);
-    if (commProhibited) {
-      detail.commercialUse = "Prohibited";
-      detail.termsClues.push("상업적 이용 금지(商用利用不可/非営利のみ)");
-    } else if (commAllowed) {
-      detail.commercialUse = "Allowed";
-      detail.termsClues.push("상업적 이용 허용(商用利用OK)");
-    }
-
-    // 5. 방송 및 스트리밍 송출 (금지 패턴 우선)
-    const streamProhibited = /配信での使用禁止|配信禁止|動画使用不可|動画での使用禁止/i.test(descText);
-    const streamAllowed = /配信(での)?使用(OK|可|可能)|配信BGM|動画BGM(OK|可)|YouTube(での)?(使用|収益化)(OK|可|可能)|収益化(OK|可|可能)/i.test(descText);
-    if (streamProhibited) {
-      detail.streamingUse = "Prohibited";
-      detail.termsClues.push("영상 및 방송 송출 사용 금지");
-    } else if (streamAllowed) {
-      detail.streamingUse = "Allowed";
-      detail.termsClues.push("유튜브 영상 및 스트리밍 방송 송출 허용");
-    }
-
-    // 6. 크레딧 표기
-    if (/クレジット表記(は)?不要|クレジット不要|クレジット任意/i.test(descText)) {
-      detail.creditRequirement = "Optional";
-      detail.termsClues.push("크레딧 표기 불필요(任意/不要)");
-    } else if (/クレジット(表記)?必須|クレジットを記載/i.test(descText)) {
-      detail.creditRequirement = "Required";
-      detail.termsClues.push("크레딧 표기 필수");
-    }
-
-    // 종합 요약
-    const vocalDesc = detail.isVocal
-      ? `보컬 곡 (${detail.vocalType})`
-      : "악기/인스트루멘탈 트랙";
-    const instDesc = detail.hasOffVocal ? " [오프보컬 반주 포함]" : "";
-
-    detail.summary = `[${detail.title}] 가격: ${detail.price || "확인필요"} | 샵: ${detail.shopName}. ` +
-      `${vocalDesc}${instDesc}. 상업이용: ${detail.commercialUse}, 방송송출: ${detail.streamingUse}`;
-
-    if (detail.commercialUse === "Prohibited" || detail.streamingUse === "Prohibited") {
-      detail.recommendation = "상업적 이용 또는 방송 송출 제한 사항이 감지되었습니다. 상세 규약을 반드시 확인하세요.";
-    } else if (detail.commercialUse === "Allowed" || detail.streamingUse === "Allowed") {
-      detail.recommendation = "유튜브 영상, 커버곡 가창 반주, 인디 방송 BGM으로 안심하고 사용하기에 적합합니다.";
-    } else {
-      detail.recommendation = "상세 설명란의 개별 이용 규약을 확인하거나 비영리/개인 감상 용도로 사용을 권장합니다.";
-    }
-
-    setBoundedCache(inspectCache, itemUrl, { fetchedAt: Date.now(), detail });
+    setBoundedCache(inspectCache, itemUrl, { fetchedAt: Date.now(), detail }, MAX_ITEM_CACHE);
     return { ...detail, cached: false };
   } catch (error: any) {
     const status = error?.response?.status;

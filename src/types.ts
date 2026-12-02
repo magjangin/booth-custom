@@ -1,3 +1,5 @@
+export type DistributionType = "digital_only" | "digital_and_physical" | "physical_only" | "unknown";
+
 export interface BoothMusicItem {
   id: string;
   title: string;
@@ -12,12 +14,23 @@ export interface BoothMusicItem {
   isVocal: boolean;
   vocalType: "Vocaloid" | "Human" | "AI/SynthV" | "Instrumental" | "Unknown";
   hasOffVocal?: boolean;
+  isDigital: boolean;
+  distributionType: DistributionType;
+  digitalPrice?: string;
+  tags?: string[];
+  trackCount?: number;
 }
 
 export interface BoothSearchResult {
   items: BoothMusicItem[];
   cached?: boolean;
   error?: string;
+}
+
+export interface BoothTrackInfo {
+  trackNumber: number;
+  title: string;
+  artist?: string;
 }
 
 export interface BoothItemDetail {
@@ -35,6 +48,13 @@ export interface BoothItemDetail {
   streamingUse: "Allowed" | "Prohibited" | "CheckDescription";
   creditRequirement: "Required" | "Optional" | "NotMentioned";
   termsClues: string[];
+  isDigitalAvailable: boolean;
+  distributionType: DistributionType;
+  digitalPrice?: string;
+  digitalVariations: Array<{ name: string; price: number }>;
+  physicalVariationsCount: number;
+  tags: string[];
+  tracks: BoothTrackInfo[];
   summary: string;
   recommendation: string;
   cached?: boolean;
