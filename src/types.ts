@@ -1,3 +1,5 @@
+import type { LibraryScanSummary } from "./localLibrary.js";
+
 export type DistributionType = "digital_only" | "digital_and_physical" | "physical_only" | "unknown";
 
 export interface BoothMusicItem {
@@ -25,6 +27,7 @@ export interface BoothSearchResult {
   items: BoothMusicItem[];
   cached?: boolean;
   error?: string;
+  libraryScan?: LibraryScanSummary;
 }
 
 export interface BoothTrackInfo {

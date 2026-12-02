@@ -1,5 +1,6 @@
 import axios from "axios";
 import * as cheerio from "cheerio";
+import { filterOwnedItems, scanOwnedLibrary } from "./localLibrary.js";
 import { BoothItemDetail, BoothMusicItem, BoothSearchResult, BoothTrackInfo, DistributionType } from "./types.js";
 
 const DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
@@ -275,14 +276,7 @@ async function fetchBoothSearchPage(
     });
   });
 
-  // 순수 DL 우선 필터: digital_only 항목이 limit 이상이면 CD 겸용(digital_and_physical) 제외
-  let selected = items;
-  if (digitalOnly) {
-    const pureDl = items.filter(it => it.distributionType === "digital_only");
-    if (pureDl.length >= limit) {
-      selected = pureDl;
-    }
-  }
+  const selected = items;
 
   // 정렬: 순수 DL > CD+DL > 기타, 같은 배포 유형 내에서는 보컬 > 명시적 DL 마커 순
   const scoreItem = (it: BoothMusicItem & { _hasDlMarker: boolean }) => {
@@ -296,11 +290,11 @@ async function fetchBoothSearchPage(
   };
   selected.sort((a, b) => scoreItem(b) - scoreItem(a));
 
-  return selected.slice(0, limit).map(({ _hasDlMarker: _omit, ...rest }) => rest);
+  return selected.map(({ _hasDlMarker: _omit, ...rest }) => rest);
 }
 
 /**
- * BOOTH(pixiv) 음악 카테고리 검색 (메타/오류 포함 버전)
+ * BOOTH(pixiv) 음악 카테고리 검색 (로컬 보유 음원 선조회·제외 및 메타/오류 포함 버전)
  */
 export async function searchBoothMusicWithMeta(
   keyword: string,
@@ -308,15 +302,39 @@ export async function searchBoothMusicWithMeta(
   sort: "new" | "price_asc" | "popular" = "popular",
   limit: number = 12,
   vocalOnly: boolean = true,
-  digitalOnly: boolean = true
+  digitalOnly: boolean = true,
+  excludeOwned: boolean = true,
+  libraryDir?: string
 ): Promise<BoothSearchResult> {
   const cleanLimit = Math.max(1, Math.min(Math.trunc(limit) || 12, 20));
   const cleanMaxPrice = Math.max(0, Math.trunc(maxPrice ?? 500));
+
+  // 가장 먼저 로컬 보유 음원 라이브러리 선조회(인덱스 워밍업)
+  if (excludeOwned) {
+    scanOwnedLibrary(libraryDir);
+  }
+
+  const applyPostFilter = (rawPool: BoothMusicItem[], cached: boolean): BoothSearchResult => {
+    const { kept, libraryScan } = filterOwnedItems(rawPool, it => it.itemUrl, { excludeOwned, libraryDir });
+    let finalPool = kept;
+    if (digitalOnly) {
+      const pureDl = kept.filter(it => it.distributionType === "digital_only");
+      if (pureDl.length >= cleanLimit) {
+        finalPool = pureDl;
+      }
+    }
+    return {
+      items: finalPool.slice(0, cleanLimit),
+      cached,
+      libraryScan
+    };
+  };
+
   const cacheKey = `${keyword.trim().toLowerCase()}::${cleanMaxPrice}::${sort}::${cleanLimit}::${vocalOnly}::${digitalOnly}`;
 
   const cached = searchCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
-    return { items: cached.items, cached: true };
+    return applyPostFilter(cached.items, true);
   }
 
   let sortParam = "wish_list_count";
@@ -327,13 +345,13 @@ export async function searchBoothMusicWithMeta(
   const primaryQuery = (vocalOnly && !hasVocalKeyword) ? `${keyword} ボーカル` : keyword;
 
   try {
-    let items = await fetchBoothSearchPage(primaryQuery, cleanMaxPrice, sortParam, cleanLimit, vocalOnly, digitalOnly);
+    let pool = await fetchBoothSearchPage(primaryQuery, cleanMaxPrice, sortParam, cleanLimit, vocalOnly, digitalOnly);
     // 과도한 키워드 보강으로 0건인 경우 원본 키워드로 1회 폴백 검색
-    if (items.length === 0 && primaryQuery !== keyword) {
-      items = await fetchBoothSearchPage(keyword, cleanMaxPrice, sortParam, cleanLimit, vocalOnly, digitalOnly);
+    if (pool.length === 0 && primaryQuery !== keyword) {
+      pool = await fetchBoothSearchPage(keyword, cleanMaxPrice, sortParam, cleanLimit, vocalOnly, digitalOnly);
     }
-    setBoundedCache(searchCache, cacheKey, { fetchedAt: Date.now(), items }, MAX_SEARCH_CACHE);
-    return { items, cached: false };
+    setBoundedCache(searchCache, cacheKey, { fetchedAt: Date.now(), items: pool }, MAX_SEARCH_CACHE);
+    return applyPostFilter(pool, false);
   } catch (error: any) {
     const status = error?.response?.status;
     return {
@@ -352,9 +370,11 @@ export async function searchBoothMusic(
   sort: "new" | "price_asc" | "popular" = "popular",
   limit: number = 12,
   vocalOnly: boolean = true,
-  digitalOnly: boolean = true
+  digitalOnly: boolean = true,
+  excludeOwned: boolean = true,
+  libraryDir?: string
 ): Promise<BoothMusicItem[]> {
-  const res = await searchBoothMusicWithMeta(keyword, maxPrice, sort, limit, vocalOnly, digitalOnly);
+  const res = await searchBoothMusicWithMeta(keyword, maxPrice, sort, limit, vocalOnly, digitalOnly, excludeOwned, libraryDir);
   return res.items;
 }
 
