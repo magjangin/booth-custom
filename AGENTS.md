@@ -1,6 +1,6 @@
 # booth-music-finder-mcp — 에이전트 진입점 (AGENTS.md)
 
-> 최종 갱신: 2026-12-02 (v1.4.0) | MCP 서버명: `booth-custom`
+> 최종 갱신: 2026-12-02 (v1.4.1) | MCP 서버명: `booth-custom`
 > BOOTH.pm 음악 카테고리에서 디지털 다운로드(DL) 보컬 곡(동방 어레인지·버튜버·보컬로이드·SynthV)을 검색하고 상품 이용 규약을 분석하는 MCP 서버. 게임 모드가 아니므로 Build ID/DepotDownloader/`.acf`/Mono·Il2Cpp 백엔드는 해당 없음.
 
 ## 핵심 스택 및 빌드
@@ -12,7 +12,7 @@
 2. **SSRF 방어 (`assertValidBoothUrl`):** `inspect_booth_item`은 `http(s)` 프로토콜의 `booth.pm` / `*.booth.pm` 도메인만 허용한다.
 3. **정확한 보컬·규약 판정:** `VOCALOID_REGEX`의 `IA`는 영단어(`Piano`, `Illustration`) 오탐 방지를 위해 단어 경계(`(?<![a-zA-Z])IA(?![a-zA-Z])`)를 사용한다. `inspectBoothItem`은 공식 JSON API(`variations`, `tags`, `tracks`, `description`)를 우선 사용하고 HTML 크롤링을 폴백으로 두며, 상업/방송 규약은 금지 패턴이 허용 패턴보다 우선한다.
 4. **캐시 & 투명 오류:** 검색(5분 TTL, 최대 50건)·상품 JSON/상세(5분 TTL, 최대 100건) 인메모리 캐시를 사용하며, 오류는 `isError: true`로 보고한다.
-5. **로컬 보유 음원 선조회 & 자동 제외 (`src/localLibrary.ts`, `excludeOwned: true` 기본값):** 검색 시작 시 `ROYALTY_FREE_LIBRARY_DIR`(기본 `H:\유튜브 곡 모음\음악원본 저작권 X`)를 60초 TTL 캐시로 스캔해 오디오 파일명과 depth ≥ 2 앨범 폴더명을 정규화 인덱싱한다(카테고리/일반 폴더 제외). 검색 캐시에는 필터 전 후보 풀을 저장하고 매 조회마다 최신 인덱스로 보유 곡을 걸러 `libraryScan`에 제외 목록을 반환한다.
+5. **로컬 보유 음원 선조회 & 자동 제외 (`src/localLibrary.ts`, `excludeOwned: true` 기본값):** 검색 시작 시 `ROYALTY_FREE_LIBRARY_DIR`(기본 `H:\유튜브 곡 모음\음악원본 저작권 X`)를 60초 TTL 캐시로 스캔해 오디오 파일명과 depth ≥ 2 앨범 폴더명을 정규화 인덱싱한다(카테고리/일반 폴더 제외). 검색 캐시에는 필터 전 후보 풀을 저장하고 매 조회마다 최신 인덱스로 보유 곡을 걸러 `libraryScan`에 제외 목록(`excludedItems`), 한/일/영 별칭 확장 기반 관련 보유 목록(`relatedOwnedCount`, `relatedOwnedNames`, 최대 30건), 그리고 `displayInstruction` / 최상단 `agentDisplayNotice`를 반환해 에이전트가 보유 목록을 먼저 명확히 표시하도록 강제한다.
 
 ## 검증 명령
 ```powershell

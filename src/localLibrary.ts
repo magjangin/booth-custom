@@ -111,7 +111,52 @@ export interface LibraryScanSummary {
   ownedAudioCount: number;
   excludedCount: number;
   excludedItems: ExcludedOwnedItem[];
+  relatedOwnedCount: number;
+  relatedOwnedNames: string[];
+  displayInstruction: string;
 }
+
+export const LIBRARY_DISPLAY_INSTRUCTION =
+  "사용자에게 안내할 때 반드시 [이미 보유 중인 곡/앨범 (제외됨)] 목록(excludedItems 및 relatedOwnedNames)을 먼저 나열한 뒤, [보유 곡 제외 신규 추천 목록]을 구분해 표시하세요.";
+
+const GENERIC_QUERY_TOKENS = new Set([
+  "オリジナル曲",
+  "オリジナル",
+  "ボーカル",
+  "ボーカル曲",
+  "アレンジ",
+  "女性ボーカル",
+  "男性ボーカル",
+  "歌入り",
+  "フリーbgm",
+  "bgm",
+  "music",
+  "free",
+  "vocal",
+  "audio",
+  "dl",
+  "cd",
+  "track",
+  "tracks",
+  "song",
+  "songs",
+  "original",
+  "copyright",
+  "royalty",
+  "royaltyfree",
+  "ver",
+  "version"
+]);
+
+const QUERY_ALIAS_GROUPS: string[][] = [
+  ["東方", "동방", "touhou"],
+  ["初音ミク", "ミク", "하츠네미쿠", "미쿠", "hatsunemiku", "miku"],
+  ["ボカロ", "vocaloid", "보컬로이드"],
+  ["魔王魂", "마왕혼", "maou", "maoudamashii"],
+  ["audiostock", "오디오스톡", "오디오스톡재팬"],
+  ["dova", "opentracks", "dova-syndrome"],
+  ["vtuber", "vsinger", "버튜버", "브이싱어"]
+];
 
 const libraryCache = new Map<string, { scannedAt: number; index: OwnedLibraryIndex }>();
 
@@ -278,16 +323,80 @@ export function findOwnedMatch(
   return { matched: false };
 }
 
+function extractExpandedQueryTerms(query?: string): string[] {
+  if (!query) return [];
+  const rawTokens = query
+    .trim()
+    .split(/[\s/|,+、・()[\]{}「」『』【】]+/)
+    .map(t => t.trim())
+    .filter(t => t.length >= 2);
+
+  const terms = new Set<string>();
+  for (const token of rawTokens) {
+    const lower = token.toLowerCase();
+    if (GENERIC_QUERY_TOKENS.has(lower)) continue;
+    terms.add(lower);
+
+    for (const group of QUERY_ALIAS_GROUPS) {
+      const matchedGroup = group.some(alias => {
+        const a = alias.toLowerCase();
+        return lower === a || (a.length >= 2 && lower.includes(a));
+      });
+      if (matchedGroup) {
+        for (const alias of group) {
+          terms.add(alias.toLowerCase());
+        }
+      }
+    }
+  }
+  return Array.from(terms);
+}
+
+export function findRelatedOwnedEntries(
+  index: OwnedLibraryIndex,
+  query?: string,
+  limit: number = 30
+): { count: number; names: string[] } {
+  if (!index.scanned || !query) return { count: 0, names: [] };
+  const terms = extractExpandedQueryTerms(query);
+  if (terms.length === 0) return { count: 0, names: [] };
+
+  const seenPaths = new Set<string>();
+  const matched: OwnedEntry[] = [];
+  for (const entry of index.entries) {
+    if (seenPaths.has(entry.relativePath)) continue;
+    const haystack = `${entry.relativePath} ${entry.rawName}`.toLowerCase();
+    if (terms.some(term => haystack.includes(term))) {
+      seenPaths.add(entry.relativePath);
+      matched.push(entry);
+    }
+  }
+
+  matched.sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === "folder" ? -1 : 1;
+    return a.relativePath.localeCompare(b.relativePath, "ko");
+  });
+
+  const cleanLimit = Math.max(0, limit);
+  return {
+    count: matched.length,
+    names: matched.slice(0, cleanLimit).map(e => e.relativePath)
+  };
+}
+
 export function filterOwnedItems<T extends { title: string }>(
   items: T[],
   getUrl: (item: T) => string | undefined,
-  options: { excludeOwned?: boolean; libraryDir?: string } = {}
+  options: { excludeOwned?: boolean; libraryDir?: string; query?: string } = {}
 ): {
   kept: T[];
   libraryScan: LibraryScanSummary;
 } {
   const enabled = options.excludeOwned !== false;
   const index = scanOwnedLibrary(options.libraryDir);
+  const related = index.scanned
+    ? findRelatedOwnedEntries(index, options.query, 30)
+    : { count: 0, names: [] };
 
   const summary: LibraryScanSummary = {
     directory: index.directory,
@@ -296,7 +405,10 @@ export function filterOwnedItems<T extends { title: string }>(
     ownedFoldersCount: index.ownedFoldersCount,
     ownedAudioCount: index.ownedAudioCount,
     excludedCount: 0,
-    excludedItems: []
+    excludedItems: [],
+    relatedOwnedCount: related.count,
+    relatedOwnedNames: related.names,
+    displayInstruction: LIBRARY_DISPLAY_INSTRUCTION
   };
 
   if (!enabled || !index.scanned) {

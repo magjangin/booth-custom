@@ -1,6 +1,6 @@
 {
   "name": "booth-music-finder-mcp",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "MCP server for searching budget-friendly Hatsune Miku packages, indie VTuber original tracks, and royalty-free music on BOOTH.pm",
   "main": "dist/index.js",
   "type": "module",

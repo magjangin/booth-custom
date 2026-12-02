@@ -5,13 +5,13 @@ import { inspectBoothItem, searchBoothMusicWithMeta } from "./booth.js";
 
 const server = new McpServer({
   name: "booth-music-finder-mcp",
-  version: "1.4.0"
+  version: "1.4.1"
 });
 
 // 도구 1: BOOTH 디지털 DL 보컬 곡 위주 음악 검색
 server.tool(
   "search_booth_music",
-  "가장 먼저 로컬 보유 음원 폴더(기본: H:\\유튜브 곡 모음\\음악원본 저작권 X)를 스캔해 이미 다운받은 곡/앨범을 제외한 뒤, BOOTH(pixiv 마켓) 음악 카테고리에서 물리 CD 전용을 배제하고 디지털 다운로드(DL) 가능한 보컬 곡을 우선 검색합니다.",
+  "가장 먼저 로컬 보유 음원 폴더(기본: H:\\유튜브 곡 모음\\음악원본 저작권 X)를 스캔해 이미 다운받은 곡/앨범을 제외하고 관련 보유 곡 이름(libraryScan.excludedItems 및 libraryScan.relatedOwnedNames)을 함께 수집한 뒤, BOOTH(pixiv 마켓) 음악 카테고리에서 물리 CD 전용을 배제하고 디지털 다운로드(DL) 가능한 보컬 곡을 우선 검색합니다. 에이전트는 응답 시 반드시 [이미 보유 중인 곡/앨범 (제외됨)] 목록을 먼저 표시한 뒤 신규 추천 목록을 안내해야 합니다.",
   {
     keyword: z.string().min(1).describe("검색 키워드 (예: '東方 ボーカル アレンジ', 'VTuber オリジナル曲 女性ボーカル', '初音ミク', 'Synthesizer V')"),
     maxPrice: z.number().min(0).optional().default(500).describe("최대 가격(JPY). 0으로 설정 시 완전 무료(0엔) 배포 패키지만 필터링 (기본값: 500)"),
@@ -44,6 +44,7 @@ server.tool(
         {
           type: "text",
           text: JSON.stringify({
+            agentDisplayNotice: libraryScan?.displayInstruction || "사용자에게 안내할 때 반드시 [이미 보유 중인 곡/앨범 (제외됨)] 목록(excludedItems 및 relatedOwnedNames)을 먼저 나열한 뒤, [보유 곡 제외 신규 추천 목록]을 구분해 표시하세요.",
             keyword,
             maxPrice,
             sort,

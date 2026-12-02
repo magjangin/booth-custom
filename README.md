@@ -22,7 +22,7 @@
 
 | Tool | Parameters | 설명 |
 | :--- | :--- | :--- |
-| `search_booth_music` | `keyword` (string)<br>`maxPrice` (number ≥ 0, 기본: 500, 0=무료)<br>`sort` ("popular" \| "new" \| "price_asc")<br>`limit` (1~20, 기본: 10)<br>`vocalOnly` (boolean, 기본: true)<br>`digitalOnly` (boolean, 기본: true)<br>`excludeOwned` (boolean, 기본: true)<br>`libraryDir` (string, 옵션) | 가장 먼저 로컬 보유 음원(`H:\유튜브 곡 모음\음악원본 저작권 X`)을 조회해 중복 곡/앨범을 제외한 뒤, `browse/音楽?type=digital&in_stock=true`로 **순수 DL 보컬 곡 우선 검색** (검색 5분·로컬 60초 캐시) |
+| `search_booth_music` | `keyword` (string)<br>`maxPrice` (number ≥ 0, 기본: 500, 0=무료)<br>`sort` ("popular" \| "new" \| "price_asc")<br>`limit` (1~20, 기본: 10)<br>`vocalOnly` (boolean, 기본: true)<br>`digitalOnly` (boolean, 기본: true)<br>`excludeOwned` (boolean, 기본: true)<br>`libraryDir` (string, 옵션) | 가장 먼저 로컬 보유 음원(`H:\유튜브 곡 모음\음악원본 저작권 X`)을 조회해 중복 곡/앨범을 제외하고 관련 보유 곡 이름(`excludedItems`, `relatedOwnedNames`)을 선행 나열하도록 표시 지시(`agentDisplayNotice`, `displayInstruction`)와 함께 `browse/音楽?type=digital&in_stock=true`로 **순수 DL 보컬 곡 우선 검색** (검색 5분·로컬 60초 캐시) |
 | `inspect_booth_item` | `itemUrl` (string, `booth.pm` 도메인 URL) | BOOTH 상품 JSON API + HTML로 디지털/물리 버레이션(`distributionType`), 트랙 목록, 보컬 유형, 오프보컬 유무, 상업/방송 규약 정밀 분석 (`booth.pm` 외 차단) |
 | `get_booth_music_presets` | *(없음)* | 동방 DL 보컬 어레인지, 버튜버 여성 보컬 DL, 0엔 보컬 팩, 미쿠 앨범 등 보컬 특화 프리셋 제공 |
 

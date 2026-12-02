@@ -315,7 +315,11 @@ export async function searchBoothMusicWithMeta(
   }
 
   const applyPostFilter = (rawPool: BoothMusicItem[], cached: boolean): BoothSearchResult => {
-    const { kept, libraryScan } = filterOwnedItems(rawPool, it => it.itemUrl, { excludeOwned, libraryDir });
+    const { kept, libraryScan } = filterOwnedItems(rawPool, it => it.itemUrl, {
+      excludeOwned,
+      libraryDir,
+      query: keyword
+    });
     let finalPool = kept;
     if (digitalOnly) {
       const pureDl = kept.filter(it => it.distributionType === "digital_only");
