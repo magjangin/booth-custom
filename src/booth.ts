@@ -385,24 +385,6 @@ export async function searchBoothMusicWithMeta(
   }
 }
 
-/**
- * BOOTH(pixiv) 음악 카테고리 검색 (배열 반환 호환 래퍼)
- */
-export async function searchBoothMusic(
-  keyword: string,
-  maxPrice: number = 500,
-  sort: "new" | "price_asc" | "popular" = "popular",
-  limit: number = 12,
-  vocalOnly: boolean = true,
-  digitalOnly: boolean = true,
-  excludeOwned: boolean = true,
-  libraryDir?: string,
-  subCategory: BoothMusicSubCategory = "all"
-): Promise<BoothMusicItem[]> {
-  const res = await searchBoothMusicWithMeta(keyword, maxPrice, sort, limit, vocalOnly, digitalOnly, excludeOwned, libraryDir, subCategory);
-  return res.items;
-}
-
 function applyLicenseAndVocalAnalysis(detail: BoothItemDetail, descText: string, extraText: string) {
   const fullAnalysisText = `${detail.title} ${descText} ${extraText}`;
   const offVocalOnly = isOffVocalOnlyTitle(detail.title);
