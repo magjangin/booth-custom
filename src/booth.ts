@@ -5,6 +5,23 @@ import { BoothItemDetail, BoothMusicItem, BoothMusicSubCategory, BoothSearchResu
 
 const DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
+const BOOTH_AXIOS_CONFIG = {
+  headers: {
+    "User-Agent": DEFAULT_USER_AGENT,
+    "Accept-Language": "ja-JP,ja;q=0.9,ko;q=0.8,en;q=0.7"
+  },
+  timeout: 15000,
+  beforeRedirect: (options: { hostname?: string; host?: string; protocol?: string }) => {
+    const rawHost = String(options.hostname || options.host || "").split(":")[0].toLowerCase();
+    if (options.protocol && options.protocol !== "http:" && options.protocol !== "https:") {
+      throw new Error(`허용되지 않는 리다이렉트 프로토콜입니다: ${options.protocol}`);
+    }
+    if (rawHost !== "booth.pm" && !rawHost.endsWith(".booth.pm")) {
+      throw new Error(`BOOTH 도메인 외부로의 리다이렉트가 차단되었습니다: ${rawHost}`);
+    }
+  }
+};
+
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_SEARCH_CACHE = 50;
 const MAX_ITEM_CACHE = 100;
@@ -81,13 +98,7 @@ export async function fetchBoothItemJson(itemId: string): Promise<any | null> {
     return cached.data;
   }
   try {
-    const res = await axios.get(`https://booth.pm/ja/items/${itemId}.json`, {
-      headers: {
-        "User-Agent": DEFAULT_USER_AGENT,
-        "Accept-Language": "ja-JP,ja;q=0.9,ko;q=0.8,en;q=0.7"
-      },
-      timeout: 15000
-    });
+    const res = await axios.get(`https://booth.pm/ja/items/${itemId}.json`, BOOTH_AXIOS_CONFIG);
     if (res.data && typeof res.data === "object") {
       setBoundedCache(itemJsonCache, itemId, { fetchedAt: Date.now(), data: res.data }, MAX_ITEM_CACHE);
       return res.data;
@@ -136,7 +147,7 @@ function analyzeVariations(itemJson: any): {
   const digitalPrice = minPrice === 0
     ? "0 JPY (무료)"
     : minPrice > 0
-      ? `¥ ${minPrice.toLocaleString()}`
+      ? `¥ ${minPrice.toLocaleString("en-US")}`
       : undefined;
 
   return {
@@ -180,20 +191,18 @@ async function fetchBoothSearchPage(
   // 리다이렉트 없는 정규 경로(/ja/browse/{카테고리}) + in_stock=true로 검색당 1회 HTTP 요청만 수행
   const url = `https://booth.pm/ja/browse/${encodeURIComponent(categorySlug)}?q=${encodeURIComponent(query)}&max_price=${maxPrice}&sort=${sortParam}${digitalParam}&in_stock=true`;
 
-  const res = await axios.get(url, {
-    headers: {
-      "User-Agent": DEFAULT_USER_AGENT,
-      "Accept-Language": "ja-JP,ja;q=0.9,ko;q=0.8,en;q=0.7"
-    },
-    timeout: 15000
-  });
+  const res = await axios.get(url, BOOTH_AXIOS_CONFIG);
+  if (typeof res.data !== "string") {
+    throw new Error("BOOTH 검색 페이지 응답 형식이 HTML 문자열이 아닙니다.");
+  }
 
   const $ = cheerio.load(res.data);
   const items: Array<BoothMusicItem & { _hasDlMarker: boolean }> = [];
   const seenIds = new Set<string>();
   const maxCollect = Math.min(60, Math.max(limit * 3, 24));
 
-  $(".item-card__wrap").each((_, wrap) => {
+  const cardNodes = $(".item-card__wrap").length > 0 ? $(".item-card__wrap") : $(".item-card");
+  cardNodes.each((_, wrap) => {
     if (items.length >= maxCollect) return false;
 
     let itemUrl = "";
@@ -276,6 +285,7 @@ async function fetchBoothSearchPage(
     }
 
     const thumb = $(wrap).find("[data-original]").attr("data-original") ||
+      $(wrap).find("[data-src]").attr("data-src") ||
       $(wrap).find("img").attr("src") || "";
 
     seenIds.add(id);
@@ -334,6 +344,13 @@ export async function searchBoothMusicWithMeta(
   const cleanLimit = Math.max(1, Math.min(Math.trunc(limit) || 12, 20));
   const cleanMaxPrice = Math.max(0, Math.trunc(maxPrice ?? 500));
   const cleanKeyword = keyword.trim();
+
+  if (!cleanKeyword) {
+    return {
+      items: [],
+      error: "검색 키워드가 비어 있습니다."
+    };
+  }
 
   // 가장 먼저 로컬 보유 음원 라이브러리 선조회(인덱스 워밍업)
   if (excludeOwned) {
@@ -525,7 +542,7 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
 
     if (itemJson) {
       detail.title = String(itemJson.name || "");
-      detail.price = String(itemJson.price || "");
+      detail.price = itemJson.price !== undefined && itemJson.price !== null ? String(itemJson.price) : "";
       detail.shopName = String(itemJson.shop?.name || "");
 
       const varInfo = analyzeVariations(itemJson);
@@ -541,7 +558,8 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
       detail.tracks = flattenTracks(itemJson);
 
       const descText = String(itemJson.description || "");
-      detail.descriptionSnippet = descText.slice(0, 350).replace(/\s+/g, " ") + (descText.length > 350 ? "..." : "");
+      const normalizedDesc = descText.replace(/\s+/g, " ").trim();
+      detail.descriptionSnippet = normalizedDesc.slice(0, 350) + (normalizedDesc.length > 350 ? "..." : "");
       const trackText = detail.tracks.map(t => `${t.title} ${t.artist || ""}`).join(" ");
       applyLicenseAndVocalAnalysis(detail, descText, `${detail.tags.join(" ")} ${trackText}`);
 
@@ -550,13 +568,10 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
     }
 
     // HTML 폴백
-    const res = await axios.get(itemUrl, {
-      headers: {
-        "User-Agent": DEFAULT_USER_AGENT,
-        "Accept-Language": "ja-JP,ja;q=0.9,ko;q=0.8,en;q=0.7"
-      },
-      timeout: 15000
-    });
+    const res = await axios.get(itemUrl, BOOTH_AXIOS_CONFIG);
+    if (typeof res.data !== "string") {
+      throw new Error("BOOTH 상품 페이지 응답 형식이 HTML 문자열이 아닙니다.");
+    }
 
     const $ = cheerio.load(res.data);
     $("script, style, noscript").remove();
@@ -568,7 +583,8 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
     detail.shopName = $(".shop-name").first().text().trim() || $("title").text().split(" - ")[1]?.trim() || "";
 
     const descText = $(".description").text().trim() || $("body").text();
-    detail.descriptionSnippet = descText.slice(0, 350).replace(/\s+/g, " ") + "...";
+    const normalizedDesc = descText.replace(/\s+/g, " ").trim();
+    detail.descriptionSnippet = normalizedDesc.slice(0, 350) + (normalizedDesc.length > 350 ? "..." : "");
 
     applyLicenseAndVocalAnalysis(detail, descText, "");
 

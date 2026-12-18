@@ -5,6 +5,7 @@ export const DEFAULT_ROYALTY_FREE_LIBRARY_DIR =
   process.env.ROYALTY_FREE_LIBRARY_DIR || "H:\\유튜브 곡 모음\\음악원본 저작권 X";
 
 const CACHE_TTL_MS = 60 * 1000;
+const MAX_LIBRARY_CACHE = 10;
 const AUDIO_EXT_REGEX = /\.(mp3|wav|flac|m4a|ogg|opus|aac)$/i;
 const CJK_KANA_HANGUL_REGEX = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
 
@@ -85,6 +86,7 @@ export interface OwnedEntry {
   relativePath: string;
   kind: "file" | "folder";
   keys: string[];
+  haystack: string;
 }
 
 export interface OwnedLibraryIndex {
@@ -160,6 +162,16 @@ const QUERY_ALIAS_GROUPS: string[][] = [
 
 const libraryCache = new Map<string, { scannedAt: number; index: OwnedLibraryIndex }>();
 
+function setBoundedLibraryCache(key: string, value: { scannedAt: number; index: OwnedLibraryIndex }) {
+  if (libraryCache.has(key)) {
+    libraryCache.delete(key);
+  } else if (libraryCache.size >= MAX_LIBRARY_CACHE) {
+    const oldest = libraryCache.keys().next().value;
+    if (oldest !== undefined) libraryCache.delete(oldest);
+  }
+  libraryCache.set(key, value);
+}
+
 function stripNoiseAndNormalize(input: string): string {
   let s = input.normalize("NFKC");
   // 파이프 뒤 메타정보 제거 (예: "| NCS - Copyright Free Music")
@@ -214,7 +226,7 @@ export function extractComparableKeys(rawName: string): string[] {
 
 export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
   const dir = (customDir && customDir.trim()) || DEFAULT_ROYALTY_FREE_LIBRARY_DIR;
-  const cacheKey = dir.toLowerCase();
+  const cacheKey = dir.replace(/[\\/]+$/, "").toLowerCase();
   const cached = libraryCache.get(cacheKey);
   if (cached && Date.now() - cached.scannedAt < CACHE_TTL_MS) {
     return cached.index;
@@ -231,7 +243,7 @@ export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
   };
 
   if (!existsSync(dir)) {
-    libraryCache.set(cacheKey, { scannedAt: Date.now(), index });
+    setBoundedLibraryCache(cacheKey, { scannedAt: Date.now(), index });
     return index;
   }
 
@@ -255,7 +267,13 @@ export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
           if (!IGNORED_FOLDERS.has(compactFolder) && !IGNORED_FOLDERS.has(d.name.toLowerCase())) {
             const keys = extractComparableKeys(d.name);
             if (keys.length > 0) {
-              index.entries.push({ rawName: d.name, relativePath: relPath, kind: "folder", keys });
+              index.entries.push({
+                rawName: d.name,
+                relativePath: relPath,
+                kind: "folder",
+                keys,
+                haystack: relPath.normalize("NFKC").toLowerCase()
+              });
             }
           }
         }
@@ -265,7 +283,13 @@ export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
         const base = basename(d.name, extname(d.name));
         const keys = extractComparableKeys(base);
         if (keys.length > 0) {
-          index.entries.push({ rawName: base, relativePath: relPath, kind: "file", keys });
+          index.entries.push({
+            rawName: base,
+            relativePath: relPath,
+            kind: "file",
+            keys,
+            haystack: `${relPath} ${base}`.normalize("NFKC").toLowerCase()
+          });
         }
       }
     }
@@ -286,7 +310,7 @@ export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
     }
   }
 
-  libraryCache.set(cacheKey, { scannedAt: Date.now(), index });
+  setBoundedLibraryCache(cacheKey, { scannedAt: Date.now(), index });
   return index;
 }
 
@@ -309,6 +333,7 @@ export function findOwnedMatch(
 
   // 2차: 충분한 길이의 부분 포함 일치 (짧은 쪽: CJK 5자 이상, 순수 영문 7자 이상)
   for (const ck of candKeys) {
+    if (ck.length < 5) continue;
     const ckIsCjk = CJK_KANA_HANGUL_REGEX.test(ck);
     for (const item of index.searchableEntries) {
       const minLen = Math.min(ck.length, item.key.length);
@@ -326,6 +351,7 @@ export function findOwnedMatch(
 function extractExpandedQueryTerms(query?: string): string[] {
   if (!query) return [];
   const rawTokens = query
+    .normalize("NFKC")
     .trim()
     .split(/[\s/|,+、・()[\]{}「」『』【】]+/)
     .map(t => t.trim())
@@ -365,8 +391,7 @@ export function findRelatedOwnedEntries(
   const matched: OwnedEntry[] = [];
   for (const entry of index.entries) {
     if (seenPaths.has(entry.relativePath)) continue;
-    const haystack = `${entry.relativePath} ${entry.rawName}`.toLowerCase();
-    if (terms.some(term => haystack.includes(term))) {
+    if (terms.some(term => entry.haystack.includes(term))) {
       seenPaths.add(entry.relativePath);
       matched.push(entry);
     }
