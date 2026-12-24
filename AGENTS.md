@@ -1,6 +1,6 @@
 # booth-music-finder-mcp — 에이전트 진입점 (AGENTS.md)
 
-> 최종 갱신: 2026-12-18 (v1.4.3) | MCP 서버명: `booth-custom`
+> 최종 갱신: 2026-12-24 (v1.4.4) | MCP 서버명: `booth-custom`
 > BOOTH.pm 음악 카테고리에서 디지털 다운로드(DL) 보컬 곡(동방 어레인지·버튜버·보컬로이드·SynthV)을 검색하고 상품 이용 규약을 분석하는 MCP 서버. 게임 모드가 아니므로 Build ID/DepotDownloader/`.acf`/Mono·Il2Cpp 백엔드는 해당 없음.
 
 ## 핵심 스택 및 빌드
@@ -19,3 +19,7 @@
 npm run build
 '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | node "H:\source\repos\booth-music-finder-mcp\dist\index.js"
 ```
+
+## 남아 있는 `npm audit` 경고 (2026-12-24)
+- `npm audit`에 남는 9건은 모두 `cheerio` 1.2.0(최신)이 끌어오는 `parse5`·`domutils`·`css-what`에서 나온다. 아주 깊게 중첩된 HTML을 읽으면 느려진다는 내용이라, 받는 응답 크기를 5MB로 막아 둔 이 서버에는 영향이 작다.
+- `overrides`로 메이저 버전을 억지로 올리면 `cheerio`가 깨질 수 있어 두었다. `cheerio` 새 버전이 나오면 그때 `npm audit fix`로 올린다.

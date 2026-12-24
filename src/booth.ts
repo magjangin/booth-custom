@@ -11,6 +11,7 @@ const BOOTH_AXIOS_CONFIG = {
     "Accept-Language": "ja-JP,ja;q=0.9,ko;q=0.8,en;q=0.7"
   },
   timeout: 15000,
+  maxContentLength: 5 * 1024 * 1024,
   beforeRedirect: (options: { hostname?: string; host?: string; protocol?: string }) => {
     const rawHost = String(options.hostname || options.host || "").split(":")[0].toLowerCase();
     if (options.protocol && options.protocol !== "http:" && options.protocol !== "https:") {
