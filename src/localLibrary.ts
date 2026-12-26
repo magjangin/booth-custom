@@ -224,18 +224,23 @@ export function extractComparableKeys(rawName: string): string[] {
   return Array.from(keys);
 }
 
-const WINDOWS_RESERVED_NAME_REGEX = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
-const UNC_OR_DEVICE_PATH_REGEX = /^(\\\\|\/\/|\\\\[.?]\\)/;
+const WINDOWS_RESERVED_NAME_REGEX = /^(con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])(\.|$)/i;
+const UNC_OR_DEVICE_PATH_REGEX = /^(\\\\|\/\/|\\[?]{2}\\)/;
+const PATH_CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
+const MAX_SCAN_DEPTH = 16;
 
 function isUnsafeLibraryDir(dir: string): boolean {
-  if (!dir || dir.includes("\0") || UNC_OR_DEVICE_PATH_REGEX.test(dir)) {
+  if (!dir || PATH_CONTROL_CHAR_REGEX.test(dir) || UNC_OR_DEVICE_PATH_REGEX.test(dir)) {
     return true;
   }
   const segments = dir.split(/[\\/]+/).filter(Boolean);
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i];
     if (i === 0 && /^[a-z]:$/i.test(seg)) continue;
-    if (WINDOWS_RESERVED_NAME_REGEX.test(seg)) return true;
+    if (seg.includes(":")) return true;
+    const stripped = seg.replace(/[. ]+$/, "");
+    if (!stripped || stripped === "..") return true;
+    if (WINDOWS_RESERVED_NAME_REGEX.test(stripped)) return true;
   }
   return false;
 }
@@ -272,6 +277,7 @@ export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
   index.scanned = true;
 
   const walk = (currentDir: string, depth: number) => {
+    if (depth > MAX_SCAN_DEPTH) return;
     let dirents;
     try {
       dirents = readdirSync(currentDir, { withFileTypes: true });
@@ -280,6 +286,7 @@ export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
     }
 
     for (const d of dirents) {
+      if (d.isSymbolicLink()) continue;
       const fullPath = join(currentDir, d.name);
       const relPath = relative(dir, fullPath);
       if (d.isDirectory()) {
@@ -424,7 +431,7 @@ export function findRelatedOwnedEntries(
     return a.relativePath.localeCompare(b.relativePath, "ko");
   });
 
-  const cleanLimit = Math.max(0, limit);
+  const cleanLimit = Number.isFinite(limit) ? Math.max(0, Math.trunc(limit)) : 30;
   return {
     count: matched.length,
     names: matched.slice(0, cleanLimit).map(e => e.relativePath)
@@ -434,13 +441,13 @@ export function findRelatedOwnedEntries(
 export function filterOwnedItems<T extends { title: string }>(
   items: T[],
   getUrl: (item: T) => string | undefined,
-  options: { excludeOwned?: boolean; libraryDir?: string; query?: string } = {}
+  options: { excludeOwned?: boolean; libraryDir?: string; query?: string; preScannedIndex?: OwnedLibraryIndex } = {}
 ): {
   kept: T[];
   libraryScan: LibraryScanSummary;
 } {
   const enabled = options.excludeOwned !== false;
-  const index = scanOwnedLibrary(options.libraryDir);
+  const index = options.preScannedIndex ?? scanOwnedLibrary(options.libraryDir);
   const related = index.scanned
     ? findRelatedOwnedEntries(index, options.query, 30)
     : { count: 0, names: [] };

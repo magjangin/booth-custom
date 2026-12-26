@@ -5,7 +5,7 @@ import { inspectBoothItem, searchBoothMusicWithMeta } from "./booth.js";
 
 const server = new McpServer({
   name: "booth-music-finder-mcp",
-  version: "1.4.5"
+  version: "1.4.6"
 });
 
 // 도구 1: BOOTH 디지털 DL 보컬 곡 위주 음악 검색

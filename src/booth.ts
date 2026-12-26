@@ -6,29 +6,46 @@ import { BoothItemDetail, BoothMusicItem, BoothMusicSubCategory, BoothSearchResu
 const DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
 const ALLOWED_HOST_REGEX = /^[a-z0-9-]+(\.[a-z0-9-]+)*$/;
+const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
+const BOOTH_REQUEST_TIMEOUT_MS = 15000;
 
 function isAllowedBoothHost(host: string): boolean {
   return ALLOWED_HOST_REGEX.test(host) && (host === "booth.pm" || host.endsWith(".booth.pm"));
 }
 
-const BOOTH_AXIOS_CONFIG = {
-  headers: {
-    "User-Agent": DEFAULT_USER_AGENT,
-    "Accept-Language": "ja-JP,ja;q=0.9,ko;q=0.8,en;q=0.7"
-  },
-  timeout: 15000,
-  maxRedirects: 5,
-  maxContentLength: 5 * 1024 * 1024,
-  beforeRedirect: (options: { hostname?: string; host?: string; protocol?: string }) => {
-    const rawHost = String(options.hostname || options.host || "").split(":")[0].trim().toLowerCase();
-    if (options.protocol && options.protocol !== "http:" && options.protocol !== "https:") {
-      throw new Error(`허용되지 않는 리다이렉트 프로토콜입니다: ${options.protocol}`);
+function isAllowedPort(port: unknown): boolean {
+  if (port === undefined || port === null || port === "") return true;
+  const portStr = String(port);
+  return portStr === "80" || portStr === "443";
+}
+
+function getBoothAxiosConfig() {
+  return {
+    headers: {
+      "User-Agent": DEFAULT_USER_AGENT,
+      "Accept-Language": "ja-JP,ja;q=0.9,ko;q=0.8,en;q=0.7"
+    },
+    timeout: BOOTH_REQUEST_TIMEOUT_MS,
+    signal: AbortSignal.timeout(BOOTH_REQUEST_TIMEOUT_MS),
+    maxRedirects: 5,
+    maxContentLength: 5 * 1024 * 1024,
+    beforeRedirect: (options: { hostname?: string; host?: string; protocol?: string; port?: string | number; auth?: string }) => {
+      if (options.protocol && options.protocol !== "http:" && options.protocol !== "https:") {
+        throw new Error(`허용되지 않는 리다이렉트 프로토콜입니다: ${options.protocol}`);
+      }
+      if (options.auth) {
+        throw new Error("자격 증명(user:pass@)이 포함된 리다이렉트는 허용되지 않습니다.");
+      }
+      if (!isAllowedPort(options.port)) {
+        throw new Error(`허용되지 않는 리다이렉트 포트입니다: ${String(options.port)}`);
+      }
+      const rawHost = String(options.hostname || options.host || "").split(":")[0].trim().toLowerCase();
+      if (!isAllowedBoothHost(rawHost)) {
+        throw new Error(`BOOTH 도메인 외부로의 리다이렉트가 차단되었습니다: ${rawHost}`);
+      }
     }
-    if (!isAllowedBoothHost(rawHost)) {
-      throw new Error(`BOOTH 도메인 외부로의 리다이렉트가 차단되었습니다: ${rawHost}`);
-    }
-  }
-};
+  };
+}
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_SEARCH_CACHE = 50;
@@ -83,6 +100,9 @@ function detectVocalType(text: string): "Vocaloid" | "Human" | "AI/SynthV" | "In
 }
 
 export function assertValidBoothUrl(rawUrl: string): URL {
+  if (CONTROL_CHAR_REGEX.test(rawUrl)) {
+    throw new Error("제어 문자가 포함된 URL은 허용되지 않습니다.");
+  }
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -94,6 +114,9 @@ export function assertValidBoothUrl(rawUrl: string): URL {
   }
   if (parsed.username || parsed.password) {
     throw new Error("자격 증명(user:pass@)이 포함된 URL은 허용되지 않습니다.");
+  }
+  if (!isAllowedPort(parsed.port)) {
+    throw new Error(`허용되지 않는 URL 포트입니다: ${parsed.port}`);
   }
   const host = parsed.hostname.toLowerCase();
   if (!isAllowedBoothHost(host)) {
@@ -109,7 +132,7 @@ export async function fetchBoothItemJson(itemId: string): Promise<any | null> {
     return cached.data;
   }
   try {
-    const res = await axios.get(`https://booth.pm/ja/items/${itemId}.json`, BOOTH_AXIOS_CONFIG);
+    const res = await axios.get(`https://booth.pm/ja/items/${itemId}.json`, getBoothAxiosConfig());
     if (res.data && typeof res.data === "object") {
       setBoundedCache(itemJsonCache, itemId, { fetchedAt: Date.now(), data: res.data }, MAX_ITEM_CACHE);
       return res.data;
@@ -141,10 +164,16 @@ function analyzeVariations(itemJson: any): {
 
   const digitalVars = variations
     .filter(v => v && v.type === "digital")
-    .map(v => ({
-      name: v.name ? String(v.name) : "DL版",
-      price: Number.isFinite(Number(v.price)) ? Number(v.price) : -1
-    }));
+    .map(v => {
+      const rawPrice = v.price;
+      const parsedPrice = (typeof rawPrice === "number" || (typeof rawPrice === "string" && rawPrice.trim() !== ""))
+        ? Number(rawPrice)
+        : NaN;
+      return {
+        name: v.name ? String(v.name) : "DL版",
+        price: Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : -1
+      };
+    });
   const physicalCount = variations.filter(v => v && v.type !== "digital").length;
 
   const isDigitalAvailable = digitalVars.length > 0;
@@ -178,8 +207,9 @@ function flattenTracks(itemJson: any): BoothTrackInfo[] {
     const group = Array.isArray(entry) ? entry : [entry];
     for (const t of group) {
       if (!t || !t.title) continue;
+      const parsedTrackNum = Number(t.track_number);
       flat.push({
-        trackNumber: Number(t.track_number) || flat.length + 1,
+        trackNumber: Number.isFinite(parsedTrackNum) && parsedTrackNum > 0 ? Math.trunc(parsedTrackNum) : flat.length + 1,
         title: String(t.title),
         ...(t.artist ? { artist: String(t.artist) } : {})
       });
@@ -202,7 +232,7 @@ async function fetchBoothSearchPage(
   // 리다이렉트 없는 정규 경로(/ja/browse/{카테고리}) + in_stock=true로 검색당 1회 HTTP 요청만 수행
   const url = `https://booth.pm/ja/browse/${encodeURIComponent(categorySlug)}?q=${encodeURIComponent(query)}&max_price=${maxPrice}&sort=${sortParam}${digitalParam}&in_stock=true`;
 
-  const res = await axios.get(url, BOOTH_AXIOS_CONFIG);
+  const res = await axios.get(url, getBoothAxiosConfig());
   if (typeof res.data !== "string") {
     throw new Error("BOOTH 검색 페이지 응답 형식이 HTML 문자열이 아닙니다.");
   }
@@ -236,8 +266,15 @@ async function fetchBoothSearchPage(
       });
     }
     if (!itemUrl || !title) return;
-    if (itemUrl.startsWith("/")) {
+    if (itemUrl.startsWith("/") && !itemUrl.startsWith("//")) {
       itemUrl = `https://booth.pm${itemUrl}`;
+    } else if (itemUrl.startsWith("//")) {
+      itemUrl = `https:${itemUrl}`;
+    }
+    try {
+      assertValidBoothUrl(itemUrl);
+    } catch {
+      return;
     }
 
     const idMatch = itemUrl.match(/items\/([0-9]+)/);
@@ -352,7 +389,7 @@ export async function searchBoothMusicWithMeta(
   libraryDir?: string,
   subCategory: BoothMusicSubCategory = "all"
 ): Promise<BoothSearchResult> {
-  const cleanLimit = Math.max(1, Math.min(Math.trunc(limit) || 12, 20));
+  const cleanLimit = Number.isFinite(limit) ? Math.max(1, Math.min(Math.trunc(limit) || 12, 20)) : 12;
   const cleanMaxPrice = Number.isFinite(maxPrice) ? Math.max(0, Math.trunc(maxPrice)) : 500;
   const cleanKeyword = keyword.trim();
 
@@ -364,15 +401,14 @@ export async function searchBoothMusicWithMeta(
   }
 
   // 가장 먼저 로컬 보유 음원 라이브러리 선조회(인덱스 워밍업)
-  if (excludeOwned) {
-    scanOwnedLibrary(libraryDir);
-  }
+  const preScannedIndex = excludeOwned ? scanOwnedLibrary(libraryDir) : undefined;
 
   const applyPostFilter = (rawPool: BoothMusicItem[], cached: boolean): BoothSearchResult => {
     const { kept, libraryScan } = filterOwnedItems(rawPool, it => it.itemUrl, {
       excludeOwned,
       libraryDir,
-      query: cleanKeyword
+      query: cleanKeyword,
+      preScannedIndex
     });
     let finalPool = kept;
     if (digitalOnly) {
@@ -583,7 +619,7 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
     }
 
     // HTML 폴백
-    const res = await axios.get(canonicalUrl, BOOTH_AXIOS_CONFIG);
+    const res = await axios.get(canonicalUrl, getBoothAxiosConfig());
     if (typeof res.data !== "string") {
       throw new Error("BOOTH 상품 페이지 응답 형식이 HTML 문자열이 아닙니다.");
     }
