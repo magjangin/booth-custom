@@ -224,15 +224,25 @@ export function extractComparableKeys(rawName: string): string[] {
   return Array.from(keys);
 }
 
+const WINDOWS_RESERVED_NAME_REGEX = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+const UNC_OR_DEVICE_PATH_REGEX = /^(\\\\|\/\/|\\\\[.?]\\)/;
+
+function isUnsafeLibraryDir(dir: string): boolean {
+  if (!dir || dir.includes("\0") || UNC_OR_DEVICE_PATH_REGEX.test(dir)) {
+    return true;
+  }
+  const segments = dir.split(/[\\/]+/).filter(Boolean);
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (i === 0 && /^[a-z]:$/i.test(seg)) continue;
+    if (WINDOWS_RESERVED_NAME_REGEX.test(seg)) return true;
+  }
+  return false;
+}
+
 export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
   const dir = (customDir && customDir.trim()) || DEFAULT_ROYALTY_FREE_LIBRARY_DIR;
-  const cacheKey = dir.replace(/[\\/]+$/, "").toLowerCase();
-  const cached = libraryCache.get(cacheKey);
-  if (cached && Date.now() - cached.scannedAt < CACHE_TTL_MS) {
-    return cached.index;
-  }
-
-  const index: OwnedLibraryIndex = {
+  const emptyIndex: OwnedLibraryIndex = {
     directory: dir,
     scanned: false,
     ownedFoldersCount: 0,
@@ -241,6 +251,18 @@ export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
     exactKeyMap: new Map(),
     searchableEntries: []
   };
+
+  if (isUnsafeLibraryDir(dir)) {
+    return emptyIndex;
+  }
+
+  const cacheKey = dir.replace(/[\\/]+$/, "").toLowerCase();
+  const cached = libraryCache.get(cacheKey);
+  if (cached && Date.now() - cached.scannedAt < CACHE_TTL_MS) {
+    return cached.index;
+  }
+
+  const index: OwnedLibraryIndex = emptyIndex;
 
   if (!existsSync(dir)) {
     setBoundedLibraryCache(cacheKey, { scannedAt: Date.now(), index });

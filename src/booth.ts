@@ -5,19 +5,26 @@ import { BoothItemDetail, BoothMusicItem, BoothMusicSubCategory, BoothSearchResu
 
 const DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
+const ALLOWED_HOST_REGEX = /^[a-z0-9-]+(\.[a-z0-9-]+)*$/;
+
+function isAllowedBoothHost(host: string): boolean {
+  return ALLOWED_HOST_REGEX.test(host) && (host === "booth.pm" || host.endsWith(".booth.pm"));
+}
+
 const BOOTH_AXIOS_CONFIG = {
   headers: {
     "User-Agent": DEFAULT_USER_AGENT,
     "Accept-Language": "ja-JP,ja;q=0.9,ko;q=0.8,en;q=0.7"
   },
   timeout: 15000,
+  maxRedirects: 5,
   maxContentLength: 5 * 1024 * 1024,
   beforeRedirect: (options: { hostname?: string; host?: string; protocol?: string }) => {
-    const rawHost = String(options.hostname || options.host || "").split(":")[0].toLowerCase();
+    const rawHost = String(options.hostname || options.host || "").split(":")[0].trim().toLowerCase();
     if (options.protocol && options.protocol !== "http:" && options.protocol !== "https:") {
       throw new Error(`허용되지 않는 리다이렉트 프로토콜입니다: ${options.protocol}`);
     }
-    if (rawHost !== "booth.pm" && !rawHost.endsWith(".booth.pm")) {
+    if (!isAllowedBoothHost(rawHost)) {
       throw new Error(`BOOTH 도메인 외부로의 리다이렉트가 차단되었습니다: ${rawHost}`);
     }
   }
@@ -85,8 +92,11 @@ export function assertValidBoothUrl(rawUrl: string): URL {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error(`허용되지 않는 URL 프로토콜입니다: ${parsed.protocol}`);
   }
+  if (parsed.username || parsed.password) {
+    throw new Error("자격 증명(user:pass@)이 포함된 URL은 허용되지 않습니다.");
+  }
   const host = parsed.hostname.toLowerCase();
-  if (host !== "booth.pm" && !host.endsWith(".booth.pm")) {
+  if (!isAllowedBoothHost(host)) {
     throw new Error(`BOOTH 도메인(booth.pm 또는 *.booth.pm)만 검사할 수 있습니다: ${host}`);
   }
   return parsed;
@@ -343,7 +353,7 @@ export async function searchBoothMusicWithMeta(
   subCategory: BoothMusicSubCategory = "all"
 ): Promise<BoothSearchResult> {
   const cleanLimit = Math.max(1, Math.min(Math.trunc(limit) || 12, 20));
-  const cleanMaxPrice = Math.max(0, Math.trunc(maxPrice ?? 500));
+  const cleanMaxPrice = Number.isFinite(maxPrice) ? Math.max(0, Math.trunc(maxPrice)) : 500;
   const cleanKeyword = keyword.trim();
 
   if (!cleanKeyword) {
@@ -524,21 +534,25 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
     recommendation: ""
   };
 
+  let parsedUrl: URL;
   try {
-    assertValidBoothUrl(itemUrl);
+    parsedUrl = assertValidBoothUrl(itemUrl);
   } catch (err: any) {
     detail.error = err?.message || String(err);
     detail.summary = `BOOTH 상품 정보 조회 차단: ${detail.error}`;
     return detail;
   }
 
-  const cached = inspectCache.get(itemUrl);
+  const canonicalUrl = parsedUrl.toString();
+  detail.url = canonicalUrl;
+
+  const cached = inspectCache.get(canonicalUrl);
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
     return { ...cached.detail, cached: true };
   }
 
   try {
-    const idMatch = itemUrl.match(/items\/(\d+)/);
+    const idMatch = parsedUrl.pathname.match(/\/items\/(\d+)(?:\/|$)/);
     const itemJson = idMatch ? await fetchBoothItemJson(idMatch[1]) : null;
 
     if (itemJson) {
@@ -564,12 +578,12 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
       const trackText = detail.tracks.map(t => `${t.title} ${t.artist || ""}`).join(" ");
       applyLicenseAndVocalAnalysis(detail, descText, `${detail.tags.join(" ")} ${trackText}`);
 
-      setBoundedCache(inspectCache, itemUrl, { fetchedAt: Date.now(), detail }, MAX_ITEM_CACHE);
+      setBoundedCache(inspectCache, canonicalUrl, { fetchedAt: Date.now(), detail }, MAX_ITEM_CACHE);
       return { ...detail, cached: false };
     }
 
     // HTML 폴백
-    const res = await axios.get(itemUrl, BOOTH_AXIOS_CONFIG);
+    const res = await axios.get(canonicalUrl, BOOTH_AXIOS_CONFIG);
     if (typeof res.data !== "string") {
       throw new Error("BOOTH 상품 페이지 응답 형식이 HTML 문자열이 아닙니다.");
     }
@@ -589,7 +603,7 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
 
     applyLicenseAndVocalAnalysis(detail, descText, "");
 
-    setBoundedCache(inspectCache, itemUrl, { fetchedAt: Date.now(), detail }, MAX_ITEM_CACHE);
+    setBoundedCache(inspectCache, canonicalUrl, { fetchedAt: Date.now(), detail }, MAX_ITEM_CACHE);
     return { ...detail, cached: false };
   } catch (error: any) {
     const status = error?.response?.status;
