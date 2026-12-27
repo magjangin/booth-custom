@@ -3,25 +3,28 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { inspectBoothItem, searchBoothMusicWithMeta } from "./booth.js";
 
+// 도구 인자는 z.strictObject로 받는다. 모르는 인자를 버리면 이름을 잘못 적은 조건(limit ↔ maxResults 등)이 빠진 채 검색해 맞는 답처럼 보인다.
 const server = new McpServer({
   name: "booth-music-finder-mcp",
-  version: "1.4.6"
+  version: "1.4.7"
 });
 
 // 도구 1: BOOTH 디지털 DL 보컬 곡 위주 음악 검색
-server.tool(
+server.registerTool(
   "search_booth_music",
-  "가장 먼저 로컬 보유 음원 폴더(기본: H:\\유튜브 곡 모음\\음악원본 저작권 X)를 스캔해 이미 다운받은 곡/앨범을 제외하고 관련 보유 곡 이름(libraryScan.excludedItems 및 libraryScan.relatedOwnedNames)을 함께 수집한 뒤, BOOTH(pixiv 마켓) 음악 카테고리에서 물리 CD 전용·오프보컬 전용 반주를 배제하고 디지털 다운로드(DL) 가능한 보컬 곡을 원본 키워드 그대로 우선 검색합니다. 에이전트는 응답 시 반드시 [이미 보유 중인 곡/앨범 (제외됨)] 목록을 먼저 표시한 뒤 신규 추천 목록을 안내해야 합니다.",
   {
-    keyword: z.string().trim().min(1).describe("검색 키워드 (예: '東方 ボーカル アレンジ', 'VTuber オリジナル曲 女性ボーカル', '初音ミク', '雨衣')"),
-    maxPrice: z.number().min(0).optional().default(500).describe("최대 가격(JPY). 0으로 설정 시 완전 무료(0엔) 배포 패키지만 필터링 (기본값: 500)"),
-    sort: z.enum(["new", "price_asc", "popular"]).optional().default("popular").describe("정렬: 'popular'(인기순, 기본값), 'new'(최신순), 'price_asc'(가격낮은순)"),
-    limit: z.number().int().min(1).max(20).optional().default(10).describe("가져올 아이템 개수 (1~20, 기본값: 10)"),
-    vocalOnly: z.boolean().optional().default(true).describe("보컬/가창곡 위주로 필터링(-off vocal- 등 반주 전용 제외) 여부 (기본값: true)"),
-    digitalOnly: z.boolean().optional().default(true).describe("디지털 다운로드(DL) 가능한 음원만 검색하고 물리 CD 전용 상품 제외 (기본값: true)"),
-    excludeOwned: z.boolean().optional().default(true).describe("로컬 보유 음원 폴더에 이미 있는 곡/앨범 제외 여부 (기본값: true)"),
-    libraryDir: z.string().optional().describe("보유 음원 확인 폴더 경로 (생략 시 기본 H:\\유튜브 곡 모음\\음악원본 저작권 X)"),
-    subCategory: z.enum(["all", "vocaloid", "general", "game"]).optional().default("all").describe("BOOTH 음악 서브카테고리: 'all'(音楽 전체, 기본값), 'vocaloid'(ボカロ), 'general'(音楽一般), 'game'(ゲーム音楽)")
+    description: "가장 먼저 로컬 보유 음원 폴더(기본: H:\\유튜브 곡 모음\\음악원본 저작권 X)를 스캔해 이미 다운받은 곡/앨범을 제외하고 관련 보유 곡 이름(libraryScan.excludedItems 및 libraryScan.relatedOwnedNames)을 함께 수집한 뒤, BOOTH(pixiv 마켓) 음악 카테고리에서 물리 CD 전용·오프보컬 전용 반주를 배제하고 디지털 다운로드(DL) 가능한 보컬 곡을 원본 키워드 그대로 우선 검색합니다. 에이전트는 응답 시 반드시 [이미 보유 중인 곡/앨범 (제외됨)] 목록을 먼저 표시한 뒤 신규 추천 목록을 안내해야 합니다.",
+    inputSchema: z.strictObject({
+      keyword: z.string().trim().min(1).describe("검색 키워드 (예: '東方 ボーカル アレンジ', 'VTuber オリジナル曲 女性ボーカル', '初音ミク', '雨衣')"),
+      maxPrice: z.number().min(0).optional().default(500).describe("최대 가격(JPY). 0으로 설정 시 완전 무료(0엔) 배포 패키지만 필터링 (기본값: 500)"),
+      sort: z.enum(["new", "price_asc", "popular"]).optional().default("popular").describe("정렬: 'popular'(인기순, 기본값), 'new'(최신순), 'price_asc'(가격낮은순)"),
+      limit: z.number().int().min(1).max(20).optional().default(10).describe("가져올 아이템 개수 (1~20, 기본값: 10)"),
+      vocalOnly: z.boolean().optional().default(true).describe("보컬/가창곡 위주로 필터링(-off vocal- 등 반주 전용 제외) 여부 (기본값: true)"),
+      digitalOnly: z.boolean().optional().default(true).describe("디지털 다운로드(DL) 가능한 음원만 검색하고 물리 CD 전용 상품 제외 (기본값: true)"),
+      excludeOwned: z.boolean().optional().default(true).describe("로컬 보유 음원 폴더에 이미 있는 곡/앨범 제외 여부 (기본값: true)"),
+      libraryDir: z.string().optional().describe("보유 음원 확인 폴더 경로 (생략 시 기본 H:\\유튜브 곡 모음\\음악원본 저작권 X)"),
+      subCategory: z.enum(["all", "vocaloid", "general", "game"]).optional().default("all").describe("BOOTH 음악 서브카테고리: 'all'(音楽 전체, 기본값), 'vocaloid'(ボカロ), 'general'(音楽一般), 'game'(ゲーム音楽)")
+    })
   },
   async ({ keyword, maxPrice, sort, limit, vocalOnly, digitalOnly, excludeOwned, libraryDir, subCategory }) => {
     const { items, cached, error, libraryScan } = await searchBoothMusicWithMeta(
@@ -82,11 +85,13 @@ server.tool(
 );
 
 // 도구 2: BOOTH 상품 상세 및 이용 규약(보컬/오프보컬/상업/방송) 정밀 분석
-server.tool(
+server.registerTool(
   "inspect_booth_item",
-  "BOOTH 상품 상세 페이지 URL을 직접 크롤링하여 보컬 유형, 오프보컬(inst) 포함 여부, 상업 이용 허용 여부, 유튜브/방송 송출 규약, 크레딧 조건을 정밀 분석합니다.",
   {
-    itemUrl: z.string().url().describe("분석할 BOOTH 상품 상세 페이지 URL (예: 'https://booth.pm/ja/items/...')")
+    description: "BOOTH 상품 상세 페이지 URL을 직접 크롤링하여 보컬 유형, 오프보컬(inst) 포함 여부, 상업 이용 허용 여부, 유튜브/방송 송출 규약, 크레딧 조건을 정밀 분석합니다.",
+    inputSchema: z.strictObject({
+      itemUrl: z.string().url().describe("분석할 BOOTH 상품 상세 페이지 URL (예: 'https://booth.pm/ja/items/...')")
+    })
   },
   async ({ itemUrl }) => {
     const detail = await inspectBoothItem(itemUrl);
@@ -103,10 +108,12 @@ server.tool(
 );
 
 // 도구 3: 추천 BOOTH 보컬 곡 검색 태그 프리셋
-server.tool(
+server.registerTool(
   "get_booth_music_presets",
-  "BOOTH에서 인기 있는 가성비 보컬로이드 팩, 버튜버 오리지널 곡, 0원 보컬 앨범을 빠르게 찾을 수 있는 보컬 특화 검색 태그 프리셋을 제공합니다.",
-  {},
+  {
+    description: "BOOTH에서 인기 있는 가성비 보컬로이드 팩, 버튜버 오리지널 곡, 0원 보컬 앨범을 빠르게 찾을 수 있는 보컬 특화 검색 태그 프리셋을 제공합니다.",
+    inputSchema: z.strictObject({})
+  },
   async () => {
     const presets = [
       { name: "동방 Project DL 보컬 어레인지", query: "東方 ボーカル アレンジ", maxPrice: 1000, digitalOnly: true, description: "물리 CD 제외, 즉시 다운로드 가능한 동방 보컬 어레인지 및 오프보컬" },
