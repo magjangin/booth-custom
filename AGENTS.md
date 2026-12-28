@@ -1,11 +1,11 @@
 # booth-music-finder-mcp — 에이전트 진입점 (AGENTS.md)
 
-> 최종 갱신: 2026-12-27 (v1.4.7) | MCP 서버명: `booth-custom`
+> 최종 갱신: 2026-12-28 (v1.4.8) | MCP 서버명: `booth-custom`
 > BOOTH.pm 음악 카테고리에서 디지털 다운로드(DL) 보컬 곡(동방 어레인지·버튜버·보컬로이드·SynthV)을 검색하고 상품 이용 규약을 분석하는 MCP 서버. 게임 모드가 아니므로 Build ID/DepotDownloader/`.acf`/Mono·Il2Cpp 백엔드는 해당 없음.
 
 ## 핵심 스택 및 빌드
 - **런타임:** TypeScript + Node.js ESM (`@modelcontextprotocol/sdk`, `axios`, `cheerio`, `zod`).
-- **빌드 명령:** `npm run build` (`tsc` → `dist/index.js`). Antigravity/Claude Code는 `dist/index.js`를 실행하므로 `src/` 수정 후 반드시 빌드해야 한다.
+- **빌드 명령:** `npm run build` (`tsc` 뒤 `scripts/bundle.mjs`가 의존성까지 묶어 `dist/index.js` 하나로 만든다. 묶지 않으면 H 드라이브에서 처음 켤 때 40초가 걸려 연결 제한 시간을 넘긴다). Antigravity/Claude Code는 `dist/index.js`를 실행하므로 `src/` 수정 후 반드시 빌드해야 한다.
 
 ## 상시 불변식 & 설계 의도
 1. **디지털 DL 우선·원본 키워드 검색·오프보컬 전용 차단:** 리다이렉트 없는 정규 경로 `https://booth.pm/ja/browse/{音楽|ボカロ|音楽一般|ゲーム音楽}?q=...&type=digital&in_stock=true`(`subCategory` 지원)로 **검색당 1회 HTTP 요청**만 수행한다. `ボーカル` 단어를 임의로 덧붙이지 않고 사용자가 입력한 원본 `keyword` 그대로 검색해 `feat.雨衣` 등 누락을 방지하며, `vocalOnly: true`일 때는 `isOffVocalOnlyTitle()`로 `-off vocal-` / `オフボーカル` 반주 전용 상품을 제외한다(`inst付`/`off vocal付き` 반주 부록 포함 보컬 곡은 유지). 정밀 버레이션/트랙 검증은 단건 `inspect_booth_item`에서 공식 JSON API(`/ja/items/{id}.json`)로 수행한다.
