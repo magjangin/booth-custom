@@ -243,6 +243,10 @@ async function fetchBoothSearchPage(
   const maxCollect = Math.min(60, Math.max(limit * 3, 24));
 
   const cardNodes = $(".item-card__wrap").length > 0 ? $(".item-card__wrap") : $(".item-card");
+  // 점검·연령 확인 화면도 200으로 온다. 0건이라는 문구가 없으면 "없음"이 아니라 실패로 알린다.
+  if (cardNodes.length === 0 && !/見つかりませんでした|商品は0件/.test($("body").text())) {
+    throw new Error("검색 결과 대신 다른 화면이 돌아왔습니다(점검 중이거나 화면이 바뀌었을 수 있음)");
+  }
   cardNodes.each((_, wrap) => {
     if (items.length >= maxCollect) return false;
 
@@ -534,7 +538,9 @@ function applyLicenseAndVocalAnalysis(detail: BoothItemDetail, descText: string,
   } else if (detail.commercialUse === "Prohibited" || detail.streamingUse === "Prohibited") {
     detail.recommendation = "상업적 이용 또는 방송 송출 제한 사항이 감지되었습니다. 상세 규약을 반드시 확인하세요.";
   } else if (detail.commercialUse === "Allowed" || detail.streamingUse === "Allowed") {
-    detail.recommendation = "디지털 DL 가능 + 유튜브/방송 BGM으로 활용하기에 적합합니다.";
+    detail.recommendation = detail.isDigitalAvailable
+      ? "디지털 DL 가능 + 유튜브/방송 BGM으로 활용하기에 적합합니다."
+      : "유튜브/방송 BGM으로 쓸 수 있다고 적혀 있습니다. 디지털 다운로드 여부는 확인하지 못했으니 상품 페이지에서 보세요.";
   } else {
     detail.recommendation = "상세 설명란의 개별 이용 규약을 확인하거나 비영리/개인 감상 용도로 사용을 권장합니다.";
   }
@@ -633,7 +639,7 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
     detail.price = $(".item-price").first().text().trim() || $(".price").first().text().trim();
     detail.shopName = $(".shop-name").first().text().trim() || $("title").text().split(" - ")[1]?.trim() || "";
 
-    const descText = $(".description").text().trim() || $("body").text();
+    const descText = $(".description").text().trim() || $("meta[property='og:description']").attr("content") || "";
     const normalizedDesc = descText.replace(/\s+/g, " ").trim();
     detail.descriptionSnippet = normalizedDesc.slice(0, 350) + (normalizedDesc.length > 350 ? "..." : "");
 

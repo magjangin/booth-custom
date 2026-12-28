@@ -1,6 +1,6 @@
 # booth-music-finder-mcp — 에이전트 진입점 (AGENTS.md)
 
-> 최종 갱신: 2026-12-28 (v1.4.8) | MCP 서버명: `booth-custom`
+> 최종 갱신: 2026-12-28 (v1.4.9) | MCP 서버명: `booth-custom`
 > BOOTH.pm 음악 카테고리에서 디지털 다운로드(DL) 보컬 곡(동방 어레인지·버튜버·보컬로이드·SynthV)을 검색하고 상품 이용 규약을 분석하는 MCP 서버. 게임 모드가 아니므로 Build ID/DepotDownloader/`.acf`/Mono·Il2Cpp 백엔드는 해당 없음.
 
 ## 핵심 스택 및 빌드
@@ -11,7 +11,7 @@
 1. **디지털 DL 우선·원본 키워드 검색·오프보컬 전용 차단:** 리다이렉트 없는 정규 경로 `https://booth.pm/ja/browse/{音楽|ボカロ|音楽一般|ゲーム音楽}?q=...&type=digital&in_stock=true`(`subCategory` 지원)로 **검색당 1회 HTTP 요청**만 수행한다. `ボーカル` 단어를 임의로 덧붙이지 않고 사용자가 입력한 원본 `keyword` 그대로 검색해 `feat.雨衣` 등 누락을 방지하며, `vocalOnly: true`일 때는 `isOffVocalOnlyTitle()`로 `-off vocal-` / `オフボーカル` 반주 전용 상품을 제외한다(`inst付`/`off vocal付き` 반주 부록 포함 보컬 곡은 유지). 정밀 버레이션/트랙 검증은 단건 `inspect_booth_item`에서 공식 JSON API(`/ja/items/{id}.json`)로 수행한다.
 2. **SSRF 방어 (`assertValidBoothUrl` + `getBoothAxiosConfig().beforeRedirect`):** `inspect_booth_item` 및 모든 BOOTH HTTP 요청/리다이렉트는 `http(s)` 프로토콜의 `booth.pm` / `*.booth.pm` 도메인·표준 포트(`80`/`443`)만 허용하고 자격 증명·제어 문자·비허용 리다이렉트를 차단하며, 매 요청마다 `AbortSignal.timeout`으로 전체 요청 수명을 제한한다. HTML 응답은 문자열 검증 후 Cheerio로 파싱한다.
 3. **정확한 보컬·규약 판정:** `VOCALOID_REGEX`의 `IA`는 영단어(`Piano`, `Illustration`) 오탐 방지를 위해 단어 경계(`(?<![a-zA-Z])IA(?![a-zA-Z])`)를 사용한다. `inspectBoothItem`은 공식 JSON API(`variations`, `tags`, `tracks`, `description`)를 우선 사용하고 HTML 크롤링을 폴백으로 두며, 상업/방송 규약은 금지 패턴이 허용 패턴보다 우선한다.
-4. **캐시 & 투명 오류:** 검색(5분 TTL, 최대 50건)·상품 JSON/상세(5분 TTL, 최대 100건)·로컬 라이브러리(60초 TTL, 최대 10건) 상한 인메모리 캐시를 사용하며, 오류는 `isError: true`로 보고한다.
+4. **캐시 & 투명 오류:** 검색(5분 TTL, 최대 50건)·상품 JSON/상세(5분 TTL, 최대 100건)·로컬 라이브러리(60초 TTL, 최대 10건) 상한 인메모리 캐시를 사용하며, 오류는 `isError: true`로 보고한다. **BOOTH는 점검·확인 화면도 200으로 준다.** 상품 카드도 0건 문구도 없으면 "결과 없음"이 아니라 실패로 알리고 담아 두지 않는다(`test/search-page.test.mjs`, `npm run build` 뒤 `npm test`).
 5. **로컬 보유 음원 선조회 & 자동 제외 (`src/localLibrary.ts`, `excludeOwned: true` 기본값):** 검색 시작 시 `ROYALTY_FREE_LIBRARY_DIR`(기본 `H:\유튜브 곡 모음\음악원본 저작권 X`)를 60초 TTL 캐시로 스캔해 오디오 파일명과 depth ≥ 2 앨범 폴더명을 정규화 인덱싱한다(카테고리/일반 폴더·심볼릭 링크·깊이 16 초과 제외, UNC/NT 디바이스/ADS/제어 문자/`..` 경로 순회·`CONIN$`/`CONOUT$` 등 끝 점·공백 포함 Windows 예약 장치명 차단). 검색 캐시에는 필터 전 후보 풀을 저장하고 매 조회마다 최신 인덱스로 보유 곡을 걸러 `libraryScan`에 제외 목록(`excludedItems`), 한/일/영 별칭 확장 기반 관련 보유 목록(`relatedOwnedCount`, `relatedOwnedNames`, 최대 30건), 그리고 `displayInstruction` / 최상단 `agentDisplayNotice`를 반환해 에이전트가 보유 목록을 먼저 명확히 표시하도록 강제한다.
 6. **모르는 인자는 거절한다(`z.strictObject`, 2026-12-27).** 버리고 실행하면 `limit`와 `maxResults`처럼 이름을 잘못 적은 조건이 빠진 채 검색해 맞는 답처럼 보인다. 새 도구도 `server.registerTool`과 `z.strictObject`로 등록한다.
 
