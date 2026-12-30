@@ -1,6 +1,6 @@
 # booth-music-finder-mcp — 에이전트 진입점 (AGENTS.md)
 
-> 최종 갱신: 2026-12-29 (v1.4.10) | MCP 서버명: `booth-custom`
+> 최종 갱신: 2026-12-30 (v1.4.11) | MCP 서버명: `booth-custom`
 > BOOTH.pm 음악 카테고리에서 디지털 다운로드(DL) 보컬 곡(동방 어레인지·버튜버·보컬로이드·SynthV)을 검색하고 상품 이용 규약을 분석하는 MCP 서버. 게임 모드가 아니므로 Build ID/DepotDownloader/`.acf`/Mono·Il2Cpp 백엔드는 해당 없음.
 
 ## 핵심 스택 및 빌드
@@ -14,6 +14,7 @@
 4. **캐시 & 투명 오류:** 검색(5분 TTL, 최대 50건)·상품 JSON/상세(5분 TTL, 최대 100건)·로컬 라이브러리(60초 TTL, 최대 10건) 상한 인메모리 캐시를 사용하며, 오류는 `isError: true`로 보고한다. **BOOTH는 점검·확인 화면도 200으로 준다.** 상품 카드도 0건 문구도 없으면 "결과 없음"이 아니라 실패로 알리고 담아 두지 않는다(`test/search-page.test.mjs`, `npm run build` 뒤 `npm test`).
 5. **로컬 보유 음원 선조회 & 자동 제외 (`src/localLibrary.ts`, `excludeOwned: true` 기본값):** 검색 시작 시 `ROYALTY_FREE_LIBRARY_DIR`(기본 `H:\유튜브 곡 모음\음악원본 저작권 X`)를 60초 TTL 캐시로 스캔해 오디오 파일명과 depth ≥ 2 앨범 폴더명을 정규화 인덱싱한다(카테고리/일반 폴더·심볼릭 링크·깊이 16 초과 제외, UNC/NT 디바이스/ADS/제어 문자/`..` 경로 순회·`CONIN$`/`CONOUT$` 등 끝 점·공백 포함 Windows 예약 장치명 차단). 검색 캐시에는 필터 전 후보 풀을 저장하고 매 조회마다 최신 인덱스로 보유 곡을 걸러 `libraryScan`에 제외 목록(`excludedItems`), 한/일/영 별칭 확장 기반 관련 보유 목록(`relatedOwnedCount`, `relatedOwnedNames`, 최대 30건), 그리고 `displayInstruction` / 최상단 `agentDisplayNotice`를 반환해 에이전트가 보유 목록을 먼저 명확히 표시하도록 강제한다.
 6. **모르는 인자는 거절한다(`z.strictObject`, 2026-12-27).** 버리고 실행하면 `limit`와 `maxResults`처럼 이름을 잘못 적은 조건이 빠진 채 검색해 맞는 답처럼 보인다. 새 도구도 `server.registerTool`과 `z.strictObject`로 등록한다.
+7. **도구 표시(`annotations`, 2026-12-30):** 조회 도구는 `readOnlyHint: true`, 나머지는 `destructiveHint`·`idempotentHint`를 사실대로 적는다. 앱이 조회와 변경을 구분해 묻고, 조회는 함께 부를 수 있다. 새 도구를 넣을 때도 빼먹지 않는다.
 
 ## 검증 명령
 ```powershell
@@ -24,3 +25,4 @@ npm run build
 ## 남아 있는 `npm audit` 경고 (2026-12-29)
 - `parse5` 계열 세 개는 `package.json`의 `overrides`로 고친 판(8.1.1)을 쓴다. 실제 화면 15개와 일부러 망가뜨린 180개에서 글자·링크·속성이 예전 판과 같았다. 다른 점은 `$.html()`이 속성 안의 `<`·`>`를 `&lt;`·`&gt;`로 적는 것 하나이고, 이 서버는 `$.html()`을 쓰지 않는다. 10만 겹으로 중첩된 화면이 40초 넘게 걸리던 것은 약 5초 만에 오류로 끝난다.
 - `npm audit`에 남는 6건은 `cheerio` 1.2.0(최신)이 끌어오는 `domutils`·`css-what`이다. `domutils` 4를 `overrides`로 올리면 `adapter.isTag is not a function`으로 검색이 깨지고, `css-select` 7은 묶기(`npm run build`)부터 실패한다(2026-12-29 확인). `css-what`은 우리가 코드에 적어 둔 선택자만 읽으므로 밖에서 건드릴 수 없다. `cheerio` 새 버전이 나오면 `overrides`를 지우고 `npm audit fix`로 올린다.
+- **깊은 화면은 입구에서 막는다(`src/html.ts`의 `loadHtml`, 2026-12-30).** 위 6건 가운데 밖에서 건드릴 수 있는 것은 태그를 아주 깊게 중첩한 화면이다. 1만 겹이면 글자를 뽑다 스택이 넘치고, 겹이 늘수록 선택자마다 느려진다. 1,000겹을 넘으면 읽지 않고 오류로 알린다(브라우저도 512겹까지만 만든다). `cheerio.load`를 직접 부르지 말고 `loadHtml`을 쓴다(`test/html.test.mjs`).

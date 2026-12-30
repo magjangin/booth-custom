@@ -1,5 +1,5 @@
 import axios from "axios";
-import * as cheerio from "cheerio";
+import { loadHtml } from "./html.js";
 import { filterOwnedItems, scanOwnedLibrary } from "./localLibrary.js";
 import { BoothItemDetail, BoothMusicItem, BoothMusicSubCategory, BoothSearchResult, BoothTrackInfo, DistributionType } from "./types.js";
 
@@ -237,7 +237,7 @@ async function fetchBoothSearchPage(
     throw new Error("BOOTH 검색 페이지 응답 형식이 HTML 문자열이 아닙니다.");
   }
 
-  const $ = cheerio.load(res.data);
+  const $ = loadHtml(res.data);
   const items: Array<BoothMusicItem & { _hasDlMarker: boolean }> = [];
   const seenIds = new Set<string>();
   const maxCollect = Math.min(60, Math.max(limit * 3, 24));
@@ -630,7 +630,7 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
       throw new Error("BOOTH 상품 페이지 응답 형식이 HTML 문자열이 아닙니다.");
     }
 
-    const $ = cheerio.load(res.data);
+    const $ = loadHtml(res.data);
     $("script, style, noscript").remove();
 
     const ogTitle = $("meta[property='og:title']").attr("content") || "";
