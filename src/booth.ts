@@ -19,6 +19,16 @@ function isAllowedPort(port: unknown): boolean {
   return portStr === "80" || portStr === "443";
 }
 
+const ITEM_ID_REGEX = /items\/([0-9]+)/;
+const SE_CATEGORY_REGEX = /効果音|SE素材|ASMR専用/i;
+const WHITESPACE_REGEX = /\s+/g;
+const PRICE_YEN_REGEX = /¥\s*([0-9,]+)/;
+const PRICE_JPY_REGEX = /([0-9,]+)\s*JPY/;
+const OFF_VOCAL_GLOBAL_REGEX = /off\s*vocal|オフボーカル/gi;
+const VOCAL_HINT_REGEX = /歌|ボーカル|vocal|vo\.|曲|シングル|ep|アルバム|feat\./i;
+const CD_MARKER_REGEX = /【CD】|CD・パッケージ版|CDのみ|送料無料|パッケージ版|郵送/i;
+const DL_MARKER_REGEX = /DL版|Digital|デジタル|データ版|ダウンロード|\bDL\b/i;
+
 function getBoothAxiosConfig() {
   return {
     headers: {
@@ -29,6 +39,7 @@ function getBoothAxiosConfig() {
     signal: AbortSignal.timeout(BOOTH_REQUEST_TIMEOUT_MS),
     maxRedirects: 5,
     maxContentLength: 5 * 1024 * 1024,
+    maxBodyLength: 5 * 1024 * 1024,
     beforeRedirect: (options: { hostname?: string; host?: string; protocol?: string; port?: string | number; auth?: string }) => {
       if (options.protocol && options.protocol !== "http:" && options.protocol !== "https:") {
         throw new Error(`허용되지 않는 리다이렉트 프로토콜입니다: ${options.protocol}`);
@@ -282,19 +293,28 @@ async function fetchBoothSearchPage(
       return;
     }
 
-    const idMatch = itemUrl.match(/items\/([0-9]+)/);
+    const idMatch = itemUrl.match(ITEM_ID_REGEX);
     const id = idMatch ? idMatch[1] : itemUrl;
     if (seenIds.has(id)) return;
 
     const category = $(wrap).find(".item-card__category").first().text().trim() || "音楽";
-    if (/効果音|SE素材|ASMR専用/i.test(category)) return;
+    if (SE_CATEGORY_REGEX.test(category)) return;
 
     const shopLink = $(wrap).find("a[href*='.booth.pm']").first();
     const shopName = shopLink.text().trim() || "BOOTH Shop";
-    const shopUrl = shopLink.attr("href") || "";
+    const rawShopUrl = shopLink.attr("href") || "";
+    let shopUrl = "";
+    if (rawShopUrl) {
+      const candidateShopUrl = rawShopUrl.startsWith("//") ? `https:${rawShopUrl}` : rawShopUrl;
+      try {
+        shopUrl = assertValidBoothUrl(candidateShopUrl).toString();
+      } catch {
+        shopUrl = "";
+      }
+    }
 
-    const wrapText = $(wrap).text().replace(/\s+/g, " ");
-    const priceMatch = wrapText.match(/¥\s*([0-9,]+)/) || wrapText.match(/([0-9,]+)\s*JPY/);
+    const wrapText = $(wrap).text().replace(WHITESPACE_REGEX, " ");
+    const priceMatch = wrapText.match(PRICE_YEN_REGEX) || wrapText.match(PRICE_JPY_REGEX);
     let rawPrice = "가격 확인 필요";
     let numericPrice = -1;
 
@@ -308,14 +328,14 @@ async function fetchBoothSearchPage(
     const isFree = numericPrice === 0;
 
     const offVocalOnly = isOffVocalOnlyTitle(title);
-    const cleanedTitleForVocal = title.replace(/off\s*vocal|オフボーカル/gi, " ");
-    const cleanedFullText = `${cleanedTitleForVocal} ${wrapText.replace(/off\s*vocal|オフボーカル/gi, " ")}`;
+    const cleanedTitleForVocal = title.replace(OFF_VOCAL_GLOBAL_REGEX, " ");
+    const cleanedFullText = `${cleanedTitleForVocal} ${wrapText.replace(OFF_VOCAL_GLOBAL_REGEX, " ")}`;
     const fullItemText = `${title} ${wrapText}`;
 
     let vocalType: BoothMusicItem["vocalType"] = offVocalOnly ? "Instrumental" : detectVocalType(cleanedFullText);
     const isVocal = !offVocalOnly && vocalType !== "Instrumental" && (
       vocalType !== "Unknown" ||
-      /歌|ボーカル|vocal|vo\.|曲|シングル|ep|アルバム|feat\./i.test(cleanedFullText)
+      VOCAL_HINT_REGEX.test(cleanedFullText)
     );
     const hasOffVocal = offVocalOnly || OFF_VOCAL_REGEX.test(fullItemText);
 
@@ -323,8 +343,8 @@ async function fetchBoothSearchPage(
       return;
     }
 
-    const hasCdMarker = /【CD】|CD・パッケージ版|CDのみ|送料無料|パッケージ版|郵送/i.test(title);
-    const hasDlMarker = /DL版|Digital|デジタル|データ版|ダウンロード|\bDL\b/i.test(title);
+    const hasCdMarker = CD_MARKER_REGEX.test(title);
+    const hasDlMarker = DL_MARKER_REGEX.test(title);
 
     let distributionType: DistributionType = "unknown";
     if (digitalOnly) {
@@ -493,7 +513,7 @@ function applyLicenseAndVocalAnalysis(detail: BoothItemDetail, descText: string,
   if (/\bmp3\b/i.test(descText)) detail.audioFormats.push("MP3");
   if (/\bflac\b/i.test(descText)) detail.audioFormats.push("FLAC");
 
-  const commProhibited = /商用利用不可|商用利用禁止|非営利のみ|非商用のみ|営利目的での使用(は)?禁止|営利利用禁止/i.test(descText);
+  const commProhibited = /商用利用不可|商用利用禁止|商用不可|非営利のみ|非商用のみ|営利目的での使用(は)?禁止|営利利用禁止|営利不可/i.test(descText);
   const commAllowed = /商用利用(可|OK|可能)|営利利用(可|OK|可能)|商用OK/i.test(descText);
   if (commProhibited) {
     detail.commercialUse = "Prohibited";
@@ -503,7 +523,7 @@ function applyLicenseAndVocalAnalysis(detail: BoothItemDetail, descText: string,
     detail.termsClues.push("상업적 이용 허용(商用利用OK)");
   }
 
-  const streamProhibited = /配信での使用禁止|配信禁止|動画使用不可|動画での使用禁止/i.test(descText);
+  const streamProhibited = /配信での使用禁止|配信禁止|配信NG|動画使用不可|動画利用不可|動画での使用禁止|動画利用禁止|収益化不可|収益化禁止|YouTube(?:での)?(?:使用|収益化)(?:不可|禁止|NG)/i.test(descText);
   const streamAllowed = /配信(での)?使用(OK|可|可能)|配信BGM|動画BGM(OK|可)|YouTube(での)?(使用|収益化)(OK|可|可能)|収益化(OK|可|可能)/i.test(descText);
   if (streamProhibited) {
     detail.streamingUse = "Prohibited";
@@ -513,12 +533,18 @@ function applyLicenseAndVocalAnalysis(detail: BoothItemDetail, descText: string,
     detail.termsClues.push("유튜브 영상 및 스트리밍 방송 송출 허용");
   }
 
-  if (/クレジット表記(は)?不要|クレジット不要|クレジット任意/i.test(descText)) {
+  const creditRequired = /クレジット(表記)?必須|クレジットを記載/i.test(descText);
+  const creditOptional = /クレジット表記(は)?不要|クレジット不要|クレジット任意/i.test(descText);
+  if (creditRequired) {
+    detail.creditRequirement = "Required";
+    detail.termsClues.push(
+      creditOptional
+        ? "크레딧 표기 필수 및 불필요 문구가 함께 있음(안전상 필수 기준으로 판정, 상세 규약 확인)"
+        : "크레딧 표기 필수"
+    );
+  } else if (creditOptional) {
     detail.creditRequirement = "Optional";
     detail.termsClues.push("크레딧 표기 불필요(任意/不要)");
-  } else if (/クレジット(表記)?必須|クレジットを記載/i.test(descText)) {
-    detail.creditRequirement = "Required";
-    detail.termsClues.push("크레딧 표기 필수");
   }
 
   const distLabel = detail.distributionType === "digital_only"

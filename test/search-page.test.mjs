@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import axios from "axios";
-import { searchBoothMusicWithMeta } from "../dist/booth.js";
+import { inspectBoothItem, searchBoothMusicWithMeta } from "../dist/booth.js";
 
 const reply = (html, status = 200) => {
   axios.defaults.adapter = async config => ({ data: html, status, statusText: "", headers: { "content-type": "text/html" }, config });
@@ -24,4 +24,30 @@ test("점검·확인 화면은 결과 없음이 아니라 실패로 알리고, �
   const again = await search("점검 중");
   assert.equal(again.items.length, 1);
   assert.equal(again.cached, false);
+});
+
+test("비허용 shopUrl은 제거하고 규약 혼재 시 더 엄격한 조건을 우선한다", async () => {
+  const spoofedCard = `<div class="item-card__wrap"><div class="item-card__title"><a href="https://booth.pm/ja/items/2">初音ミク ボーカル曲 2</a></div><a href="https://evil.example/?x=.booth.pm">Evil</a>¥ 500</div>`;
+  reply(`<html><body>${spoofedCard}</body></html>`);
+  const res = await search("shopUrl 검증");
+  assert.equal(res.items.length, 1);
+  assert.equal(res.items[0].shopUrl, "");
+
+  axios.defaults.adapter = async config => ({
+    data: {
+      name: "Test Vocal",
+      price: "500 JPY",
+      shop: { name: "Test Shop" },
+      variations: [{ type: "digital", name: "DL", price: 500 }],
+      description: "商用不可 / 収益化不可 / クレジット表記必須（一部任意）"
+    },
+    status: 200,
+    statusText: "",
+    headers: { "content-type": "application/json" },
+    config
+  });
+  const detail = await inspectBoothItem("https://booth.pm/ja/items/99999");
+  assert.equal(detail.commercialUse, "Prohibited");
+  assert.equal(detail.streamingUse, "Prohibited");
+  assert.equal(detail.creditRequirement, "Required");
 });

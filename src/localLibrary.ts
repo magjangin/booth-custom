@@ -97,6 +97,7 @@ export interface OwnedLibraryIndex {
   entries: OwnedEntry[];
   exactKeyMap: Map<string, OwnedEntry>;
   searchableEntries: Array<{ key: string; isCjk: boolean; entry: OwnedEntry }>;
+  warning?: string;
 }
 
 export interface ExcludedOwnedItem {
@@ -116,6 +117,7 @@ export interface LibraryScanSummary {
   relatedOwnedCount: number;
   relatedOwnedNames: string[];
   displayInstruction: string;
+  warning?: string;
 }
 
 export const LIBRARY_DISPLAY_INSTRUCTION =
@@ -259,6 +261,7 @@ export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
   };
 
   if (isUnsafeLibraryDir(dir)) {
+    emptyIndex.warning = "로컬 음원 폴더 경로가 안전 검사에서 차단되었습니다.";
     return emptyIndex;
   }
 
@@ -277,9 +280,13 @@ export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
 
   index.scanned = true;
   let visitedCount = 0;
+  let truncated = false;
 
   const walk = (currentDir: string, depth: number) => {
-    if (depth > MAX_SCAN_DEPTH || visitedCount >= MAX_WALK_ENTRIES) return;
+    if (depth > MAX_SCAN_DEPTH || visitedCount >= MAX_WALK_ENTRIES) {
+      truncated = true;
+      return;
+    }
     let dirents;
     try {
       dirents = readdirSync(currentDir, { withFileTypes: true });
@@ -289,7 +296,10 @@ export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
 
     for (const d of dirents) {
       if (d.isSymbolicLink()) continue;
-      if (visitedCount >= MAX_WALK_ENTRIES) return;
+      if (visitedCount >= MAX_WALK_ENTRIES) {
+        truncated = true;
+        return;
+      }
       visitedCount++;
       const fullPath = join(currentDir, d.name);
       const relPath = relative(dir, fullPath);
@@ -329,6 +339,10 @@ export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
   };
 
   walk(dir, 1);
+
+  if (truncated) {
+    index.warning = `로컬 음원 폴더 스캔이 안전 상한(깊이 ${MAX_SCAN_DEPTH}, 항목 ${MAX_WALK_ENTRIES})에 도달해 일부만 확인했습니다.`;
+  }
 
   for (const entry of index.entries) {
     for (const k of entry.keys) {
@@ -466,7 +480,8 @@ export function filterOwnedItems<T extends { title: string }>(
     excludedItems: [],
     relatedOwnedCount: related.count,
     relatedOwnedNames: related.names,
-    displayInstruction: LIBRARY_DISPLAY_INSTRUCTION
+    displayInstruction: LIBRARY_DISPLAY_INSTRUCTION,
+    ...(index.warning ? { warning: index.warning } : {})
   };
 
   if (!enabled || !index.scanned) {
