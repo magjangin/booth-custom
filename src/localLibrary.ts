@@ -228,6 +228,7 @@ const WINDOWS_RESERVED_NAME_REGEX = /^(con|prn|aux|nul|conin\$|conout\$|com[1-9]
 const UNC_OR_DEVICE_PATH_REGEX = /^(\\\\|\/\/|\\[?]{2}\\)/;
 const PATH_CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
 const MAX_SCAN_DEPTH = 16;
+const MAX_WALK_ENTRIES = 200000;
 
 function isUnsafeLibraryDir(dir: string): boolean {
   if (!dir || PATH_CONTROL_CHAR_REGEX.test(dir) || UNC_OR_DEVICE_PATH_REGEX.test(dir)) {
@@ -261,7 +262,7 @@ export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
     return emptyIndex;
   }
 
-  const cacheKey = resolve(dir).replace(/[\\/]+$/, "").toLowerCase();
+  const cacheKey = resolve(dir).normalize("NFC").replace(/[\\/]+$/, "").toLowerCase();
   const cached = libraryCache.get(cacheKey);
   if (cached && Date.now() - cached.scannedAt < CACHE_TTL_MS) {
     return cached.index;
@@ -275,9 +276,10 @@ export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
   }
 
   index.scanned = true;
+  let visitedCount = 0;
 
   const walk = (currentDir: string, depth: number) => {
-    if (depth > MAX_SCAN_DEPTH) return;
+    if (depth > MAX_SCAN_DEPTH || visitedCount >= MAX_WALK_ENTRIES) return;
     let dirents;
     try {
       dirents = readdirSync(currentDir, { withFileTypes: true });
@@ -287,6 +289,8 @@ export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
 
     for (const d of dirents) {
       if (d.isSymbolicLink()) continue;
+      if (visitedCount >= MAX_WALK_ENTRIES) return;
+      visitedCount++;
       const fullPath = join(currentDir, d.name);
       const relPath = relative(dir, fullPath);
       if (d.isDirectory()) {
