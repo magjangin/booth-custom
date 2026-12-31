@@ -1,5 +1,5 @@
 import { existsSync, readdirSync } from "node:fs";
-import { basename, extname, join, relative } from "node:path";
+import { basename, extname, join, relative, resolve } from "node:path";
 
 export const DEFAULT_ROYALTY_FREE_LIBRARY_DIR =
   process.env.ROYALTY_FREE_LIBRARY_DIR || "H:\\유튜브 곡 모음\\음악원본 저작권 X";
@@ -261,7 +261,7 @@ export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
     return emptyIndex;
   }
 
-  const cacheKey = dir.replace(/[\\/]+$/, "").toLowerCase();
+  const cacheKey = resolve(dir).replace(/[\\/]+$/, "").toLowerCase();
   const cached = libraryCache.get(cacheKey);
   if (cached && Date.now() - cached.scannedAt < CACHE_TTL_MS) {
     return cached.index;

@@ -19,6 +19,7 @@
 ## 검증 명령
 ```powershell
 npm run build
+npm test
 '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | node "H:\source\repos\booth-music-finder-mcp\dist\index.js"
 ```
 

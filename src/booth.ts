@@ -133,7 +133,7 @@ export async function fetchBoothItemJson(itemId: string): Promise<any | null> {
   }
   try {
     const res = await axios.get(`https://booth.pm/ja/items/${itemId}.json`, getBoothAxiosConfig());
-    if (res.data && typeof res.data === "object") {
+    if (res.data && typeof res.data === "object" && !Array.isArray(res.data)) {
       setBoundedCache(itemJsonCache, itemId, { fetchedAt: Date.now(), data: res.data }, MAX_ITEM_CACHE);
       return res.data;
     }
@@ -242,7 +242,8 @@ async function fetchBoothSearchPage(
   const seenIds = new Set<string>();
   const maxCollect = Math.min(60, Math.max(limit * 3, 24));
 
-  const cardNodes = $(".item-card__wrap").length > 0 ? $(".item-card__wrap") : $(".item-card");
+  const wrapNodes = $(".item-card__wrap");
+  const cardNodes = wrapNodes.length > 0 ? wrapNodes : $(".item-card");
   // 점검·연령 확인 화면도 200으로 온다. 0건이라는 문구가 없으면 "없음"이 아니라 실패로 알린다.
   if (cardNodes.length === 0 && !/見つかりませんでした|商品は0件/.test($("body").text())) {
     throw new Error("검색 결과 대신 다른 화면이 돌아왔습니다(점검 중이거나 화면이 바뀌었을 수 있음)");
@@ -428,7 +429,7 @@ export async function searchBoothMusicWithMeta(
     };
   };
 
-  const cacheKey = `${cleanKeyword.toLowerCase()}::${cleanMaxPrice}::${sort}::${cleanLimit}::${vocalOnly}::${digitalOnly}::${subCategory}`;
+  const cacheKey = `${cleanKeyword.normalize("NFC").toLowerCase()}::${cleanMaxPrice}::${sort}::${cleanLimit}::${vocalOnly}::${digitalOnly}::${subCategory}`;
 
   const cached = searchCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
