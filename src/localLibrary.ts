@@ -274,6 +274,7 @@ export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
   const index: OwnedLibraryIndex = emptyIndex;
 
   if (!existsSync(dir)) {
+    index.warning = "로컬 음원 폴더를 찾지 못해 보유 곡을 제외하지 못했습니다.";
     setBoundedLibraryCache(cacheKey, { scannedAt: Date.now(), index });
     return index;
   }

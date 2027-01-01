@@ -229,6 +229,128 @@ function flattenTracks(itemJson: any): BoothTrackInfo[] {
   return flat;
 }
 
+type SearchCard = BoothMusicItem & { _hasDlMarker: boolean };
+type CheerioPage = ReturnType<typeof loadHtml>;
+type CheerioNode = Parameters<CheerioPage>[0];
+
+/** 카드의 제목과 상품 주소. 제목 칸이 비면 상품 링크 가운데 글이 가장 긴 것을 쓴다. */
+function readCardTitle($: CheerioPage, wrap: CheerioNode): { title: string; itemUrl: string } | null {
+  const titleLink = $(wrap).find(".item-card__title a").first();
+  let title = titleLink.text().trim();
+  let itemUrl = titleLink.attr("href") || "";
+  if (!itemUrl || !title) {
+    $(wrap).find("a[href*='/items/']").each((_, a) => {
+      const t = $(a).text().trim();
+      const h = $(a).attr("href") || "";
+      if (t.length > title.length) {
+        title = t;
+        itemUrl = h;
+      } else if (!itemUrl && h) {
+        itemUrl = h;
+      }
+    });
+  }
+  if (!itemUrl || !title) return null;
+  if (itemUrl.startsWith("//")) itemUrl = `https:${itemUrl}`;
+  else if (itemUrl.startsWith("/")) itemUrl = `https://booth.pm${itemUrl}`;
+  try {
+    assertValidBoothUrl(itemUrl);
+  } catch {
+    return null;
+  }
+  return { title, itemUrl };
+}
+
+function readCardShop($: CheerioPage, wrap: CheerioNode): { shopName: string; shopUrl: string } {
+  const shopLink = $(wrap).find("a[href*='.booth.pm']").first();
+  const shopName = shopLink.text().trim() || "BOOTH Shop";
+  const href = shopLink.attr("href") || "";
+  if (!href) return { shopName, shopUrl: "" };
+  try {
+    return { shopName, shopUrl: assertValidBoothUrl(href.startsWith("//") ? `https:${href}` : href).toString() };
+  } catch {
+    return { shopName, shopUrl: "" };
+  }
+}
+
+/** 카드 글에서 읽은 가격. 찾지 못하면 numericPrice가 -1이다. */
+function readCardPrice(wrapText: string): { price: string; numericPrice: number } {
+  const match = wrapText.match(PRICE_YEN_REGEX) || wrapText.match(PRICE_JPY_REGEX);
+  if (match) return { price: `¥ ${match[1]}`, numericPrice: parseInt(match[1].replace(/,/g, ""), 10) };
+  if (wrapText.includes("無料") || wrapText.includes("0円") || wrapText.includes("0 JPY")) {
+    return { price: "0 JPY (무료)", numericPrice: 0 };
+  }
+  return { price: "가격 확인 필요", numericPrice: -1 };
+}
+
+function readCardVocal(title: string, wrapText: string) {
+  const offVocalOnly = isOffVocalOnlyTitle(title);
+  const sungText = `${title.replace(OFF_VOCAL_GLOBAL_REGEX, " ")} ${wrapText.replace(OFF_VOCAL_GLOBAL_REGEX, " ")}`;
+  const vocalType: BoothMusicItem["vocalType"] = offVocalOnly ? "Instrumental" : detectVocalType(sungText);
+  return {
+    vocalType,
+    isVocal: vocalType !== "Instrumental" && (vocalType !== "Unknown" || VOCAL_HINT_REGEX.test(sungText)),
+    hasOffVocal: offVocalOnly || OFF_VOCAL_REGEX.test(`${title} ${wrapText}`)
+  };
+}
+
+function classifyDistribution(digitalOnly: boolean, hasCdMarker: boolean, hasDlMarker: boolean): DistributionType {
+  if (digitalOnly) return hasCdMarker && !hasDlMarker ? "digital_and_physical" : "digital_only";
+  if (hasCdMarker) return hasDlMarker ? "digital_and_physical" : "physical_only";
+  return hasDlMarker ? "digital_only" : "unknown";
+}
+
+/** 검색 결과 카드 하나를 읽는다. 상품이 아니거나 효과음·반주만 있는 것(vocalOnly)이면 null. */
+function parseSearchCard($: CheerioPage, wrap: CheerioNode, vocalOnly: boolean, digitalOnly: boolean): SearchCard | null {
+  const link = readCardTitle($, wrap);
+  if (!link) return null;
+  const { title, itemUrl } = link;
+
+  const category = $(wrap).find(".item-card__category").first().text().trim() || "音楽";
+  if (SE_CATEGORY_REGEX.test(category)) return null;
+
+  const wrapText = $(wrap).text().replace(WHITESPACE_REGEX, " ");
+  const { vocalType, isVocal, hasOffVocal } = readCardVocal(title, wrapText);
+  if (vocalOnly && (vocalType === "Instrumental" || (!isVocal && BGM_SE_REGEX.test(`${title} ${wrapText}`)))) return null;
+
+  const { price, numericPrice } = readCardPrice(wrapText);
+  const { shopName, shopUrl } = readCardShop($, wrap);
+  const hasDlMarker = DL_MARKER_REGEX.test(title);
+  const idMatch = itemUrl.match(ITEM_ID_REGEX);
+  return {
+    id: idMatch ? idMatch[1] : itemUrl,
+    title,
+    price,
+    numericPrice,
+    isFree: numericPrice === 0,
+    shopName,
+    shopUrl,
+    itemUrl,
+    thumbnailUrl: $(wrap).find("[data-original]").attr("data-original") ||
+      $(wrap).find("[data-src]").attr("data-src") ||
+      $(wrap).find("img").attr("src") || "",
+    category,
+    isVocal,
+    vocalType,
+    hasOffVocal,
+    isDigital: digitalOnly || hasDlMarker,
+    distributionType: classifyDistribution(digitalOnly, CD_MARKER_REGEX.test(title), hasDlMarker),
+    ...(digitalOnly ? { digitalPrice: price } : {}),
+    _hasDlMarker: hasDlMarker
+  };
+}
+
+/** 정렬: 순수 DL > CD+DL > 기타, 같은 배포 유형 내에서는 보컬 > 명시적 DL 마커 순 */
+function scoreCard(it: SearchCard): number {
+  let score = 0;
+  if (it.distributionType === "digital_only") score += 16;
+  else if (it.distributionType === "digital_and_physical") score += 8;
+  else if (it.isDigital) score += 4;
+  if (it.isVocal) score += 4;
+  if (it._hasDlMarker) score += 2;
+  return score;
+}
+
 async function fetchBoothSearchPage(
   query: string,
   maxPrice: number,
@@ -249,7 +371,7 @@ async function fetchBoothSearchPage(
   }
 
   const $ = loadHtml(res.data);
-  const items: Array<BoothMusicItem & { _hasDlMarker: boolean }> = [];
+  const items: SearchCard[] = [];
   const seenIds = new Set<string>();
   const maxCollect = Math.min(60, Math.max(limit * 3, 24));
 
@@ -261,143 +383,14 @@ async function fetchBoothSearchPage(
   }
   cardNodes.each((_, wrap) => {
     if (items.length >= maxCollect) return false;
-
-    let itemUrl = "";
-    let title = "";
-    const titleLink = $(wrap).find(".item-card__title a").first();
-    if (titleLink.length) {
-      title = titleLink.text().trim();
-      itemUrl = titleLink.attr("href") || "";
-    }
-    if (!itemUrl || !title) {
-      $(wrap).find("a[href*='/items/']").each((_, a) => {
-        const t = $(a).text().trim();
-        const h = $(a).attr("href") || "";
-        if (t.length > title.length) {
-          title = t;
-          itemUrl = h;
-        } else if (!itemUrl && h) {
-          itemUrl = h;
-        }
-      });
-    }
-    if (!itemUrl || !title) return;
-    if (itemUrl.startsWith("/") && !itemUrl.startsWith("//")) {
-      itemUrl = `https://booth.pm${itemUrl}`;
-    } else if (itemUrl.startsWith("//")) {
-      itemUrl = `https:${itemUrl}`;
-    }
-    try {
-      assertValidBoothUrl(itemUrl);
-    } catch {
-      return;
-    }
-
-    const idMatch = itemUrl.match(ITEM_ID_REGEX);
-    const id = idMatch ? idMatch[1] : itemUrl;
-    if (seenIds.has(id)) return;
-
-    const category = $(wrap).find(".item-card__category").first().text().trim() || "音楽";
-    if (SE_CATEGORY_REGEX.test(category)) return;
-
-    const shopLink = $(wrap).find("a[href*='.booth.pm']").first();
-    const shopName = shopLink.text().trim() || "BOOTH Shop";
-    const rawShopUrl = shopLink.attr("href") || "";
-    let shopUrl = "";
-    if (rawShopUrl) {
-      const candidateShopUrl = rawShopUrl.startsWith("//") ? `https:${rawShopUrl}` : rawShopUrl;
-      try {
-        shopUrl = assertValidBoothUrl(candidateShopUrl).toString();
-      } catch {
-        shopUrl = "";
-      }
-    }
-
-    const wrapText = $(wrap).text().replace(WHITESPACE_REGEX, " ");
-    const priceMatch = wrapText.match(PRICE_YEN_REGEX) || wrapText.match(PRICE_JPY_REGEX);
-    let rawPrice = "가격 확인 필요";
-    let numericPrice = -1;
-
-    if (priceMatch) {
-      rawPrice = `¥ ${priceMatch[1]}`;
-      numericPrice = parseInt(priceMatch[1].replace(/,/g, ""), 10);
-    } else if (wrapText.includes("無料") || wrapText.includes("0円") || wrapText.includes("0 JPY")) {
-      rawPrice = "0 JPY (무료)";
-      numericPrice = 0;
-    }
-    const isFree = numericPrice === 0;
-
-    const offVocalOnly = isOffVocalOnlyTitle(title);
-    const cleanedTitleForVocal = title.replace(OFF_VOCAL_GLOBAL_REGEX, " ");
-    const cleanedFullText = `${cleanedTitleForVocal} ${wrapText.replace(OFF_VOCAL_GLOBAL_REGEX, " ")}`;
-    const fullItemText = `${title} ${wrapText}`;
-
-    let vocalType: BoothMusicItem["vocalType"] = offVocalOnly ? "Instrumental" : detectVocalType(cleanedFullText);
-    const isVocal = !offVocalOnly && vocalType !== "Instrumental" && (
-      vocalType !== "Unknown" ||
-      VOCAL_HINT_REGEX.test(cleanedFullText)
-    );
-    const hasOffVocal = offVocalOnly || OFF_VOCAL_REGEX.test(fullItemText);
-
-    if (vocalOnly && (offVocalOnly || vocalType === "Instrumental" || (!isVocal && BGM_SE_REGEX.test(fullItemText)))) {
-      return;
-    }
-
-    const hasCdMarker = CD_MARKER_REGEX.test(title);
-    const hasDlMarker = DL_MARKER_REGEX.test(title);
-
-    let distributionType: DistributionType = "unknown";
-    if (digitalOnly) {
-      distributionType = (hasCdMarker && !hasDlMarker) ? "digital_and_physical" : "digital_only";
-    } else if (hasDlMarker && !hasCdMarker) {
-      distributionType = "digital_only";
-    } else if (hasCdMarker && hasDlMarker) {
-      distributionType = "digital_and_physical";
-    } else if (hasCdMarker) {
-      distributionType = "physical_only";
-    }
-
-    const thumb = $(wrap).find("[data-original]").attr("data-original") ||
-      $(wrap).find("[data-src]").attr("data-src") ||
-      $(wrap).find("img").attr("src") || "";
-
-    seenIds.add(id);
-    items.push({
-      id,
-      title,
-      price: rawPrice,
-      numericPrice,
-      isFree,
-      shopName,
-      shopUrl,
-      itemUrl,
-      thumbnailUrl: thumb,
-      category,
-      isVocal,
-      vocalType,
-      hasOffVocal,
-      isDigital: digitalOnly || hasDlMarker,
-      distributionType,
-      ...(digitalOnly ? { digitalPrice: rawPrice } : {}),
-      _hasDlMarker: hasDlMarker
-    });
+    const item = parseSearchCard($, wrap, vocalOnly, digitalOnly);
+    if (!item || seenIds.has(item.id)) return;
+    seenIds.add(item.id);
+    items.push(item);
   });
 
-  const selected = items;
-
-  // 정렬: 순수 DL > CD+DL > 기타, 같은 배포 유형 내에서는 보컬 > 명시적 DL 마커 순
-  const scoreItem = (it: BoothMusicItem & { _hasDlMarker: boolean }) => {
-    let score = 0;
-    if (it.distributionType === "digital_only") score += 16;
-    else if (it.distributionType === "digital_and_physical") score += 8;
-    else if (it.isDigital) score += 4;
-    if (it.isVocal) score += 4;
-    if (it._hasDlMarker) score += 2;
-    return score;
-  };
-  selected.sort((a, b) => scoreItem(b) - scoreItem(a));
-
-  return selected.map(({ _hasDlMarker: _omit, ...rest }) => rest);
+  items.sort((a, b) => scoreCard(b) - scoreCard(a));
+  return items.map(({ _hasDlMarker: _omit, ...rest }) => rest);
 }
 
 /**
