@@ -29,7 +29,7 @@ const FREE_YEN_REGEX = /(?<![0-9,])0円/;
 const FREE_JPY_REGEX = /(?<![0-9,])0\s*JPY/i;
 const EMPTY_SEARCH_RESULT_REGEX = /見つかりませんでした|商品は0件/;
 const OFF_VOCAL_GLOBAL_REGEX = /off\s*vocal|オフボーカル/gi;
-const VOCAL_HINT_REGEX = /歌|ボーカル|vocal|vo\.|曲|シングル|ep|アルバム|feat\./i;
+const VOCAL_HINT_REGEX = /歌|ボーカル|vocal|(?<![a-zA-Z])vo\.|曲|シングル|(?<![a-zA-Z])ep(?![a-zA-Z])|アルバム|feat\./i;
 const VOCAL_FALLBACK_REGEX = /歌|ボーカル|vocal|歌唱|歌入り|歌あり/i;
 const CD_MARKER_REGEX = /【CD】|CD・パッケージ版|CDのみ|送料無料|パッケージ版|郵送/i;
 const DL_MARKER_REGEX = /DL版|Digital|デジタル|データ版|ダウンロード|\bDL\b/i;
@@ -99,11 +99,11 @@ const SUBCATEGORY_SLUG: Record<BoothMusicSubCategory, string> = {
 // 보컬 유형 판별 정규식 (영단어 Piano/Illustration 오탐 방지를 위해 IA는 단어 경계 적용)
 const VOCALOID_REGEX = /初音ミク|重音テト|鏡音|巡音|Megpoid|GUMI|(?<![a-zA-Z])IA(?![a-zA-Z])|カゲプロ|vocaloid|ボカロ|KAITO|MEIKO/i;
 const AI_SYNTH_REGEX = /Synthesizer\s*V|SynthV|可不|花隈千冬|小春六花|夏色花梨|重音テトSV|NEUTRINO|CeVIO|VoiSona|星界|裏命|狐子|雨衣|双葉湊音|知声|羽累|機流音/i;
-const HUMAN_VOCAL_REGEX = /歌：|Vocal：|Vo：|歌唱|ボーカル|シンガー|歌ってみた|フィーチャリング|feat\.|VTuber|Vsinger|オリジナル曲|シングル|EP|東方ボーカル|女性ボーカル|男性ボーカル|歌あり|歌入り|On\s*Vocal|ボーカルアレンジ/i;
+const HUMAN_VOCAL_REGEX = /歌：|Vocal：|Vo：|歌唱|ボーカル|シンガー|歌ってみた|フィーチャリング|feat\.|VTuber|Vsinger|オリジナル曲|シングル|(?<![a-zA-Z])EP(?![a-zA-Z])|東方ボーカル|女性ボーカル|男性ボーカル|歌あり|歌入り|On\s*Vocal|ボーカルアレンジ/i;
 const OFF_VOCAL_REGEX = /off\s*vocal|オフボーカル|インスト|\binst\.?\b|カラオケ|伴奏|オケ音源|karaoke/i;
 const OFF_VOCAL_BONUS_REGEX = /(?:off\s*vocal|オフボーカル|インスト|\binst\.?|カラオケ|伴奏)\s*(?:付|付き|あり|有り|入|入り|含|収録|同梱|付属)/i;
 const HAS_MAIN_VOCAL_HINT_REGEX = /ボーカル入り|歌入り|歌あり|on\s*vocal|歌唱版|フル(?:版|音源|ver)/i;
-const OFF_VOCAL_ONLY_REGEX = /(?:^|[\s\-–—_(/【\[「『&＆・])(?:off\s*vocal|オフボーカル|カラオケ音源?|伴奏音源?|インスト音源?|instrumental\s*(?:ver\.?|only)?)(?:$|[\s\-–—_)/】\]」』&＆・]|bgm|のみ|版|ver)/i;
+const OFF_VOCAL_ONLY_REGEX = /(?:^|[\s\-–—_(/【\[［（「『&＆・])(?:off\s*vocal|オフボーカル|カラオケ音源?|伴奏音源?|インスト音源?|instrumental\s*(?:ver\.?|only)?)(?:$|[\s\-–—_)/】\]］）」』&＆・]|bgm|のみ|版|ver)/i;
 
 export function isOffVocalOnlyTitle(title: string): boolean {
   if (!title) return false;
@@ -115,7 +115,7 @@ export function isOffVocalOnlyTitle(title: string): boolean {
 
 // 순수 악기/효과음 (보컬 단서가 없을 때 걸러내기 위한 단서, 멀티라인 본문 대응 및 백트래킹 방지)
 const BGM_SE_HINT_REGEX = /BGM素材|効果音|SE素材|環境音|ジングル|インストのみ|instrumental\s*only/i;
-const BGM_SE_VOCAL_OVERRIDE_REGEX = /ボーカル|歌|Vo|ミク|テト|Vocal|歌唱/i;
+const BGM_SE_VOCAL_OVERRIDE_REGEX = /ボーカル|歌|(?<![a-zA-Z])Vo(?![a-zA-Z])|ミク|テト|Vocal|歌唱/i;
 
 function isBgmOrSeText(text: string): boolean {
   return BGM_SE_HINT_REGEX.test(text) && !BGM_SE_VOCAL_OVERRIDE_REGEX.test(text);
@@ -164,9 +164,10 @@ export async function fetchBoothItemJson(itemId: string): Promise<any | null> {
   }
   try {
     const res = await axios.get(`https://booth.pm/ja/items/${itemId}.json`, getBoothAxiosConfig());
-    if (res.data && typeof res.data === "object" && !Array.isArray(res.data)) {
-      setBoundedCache(itemJsonCache, itemId, { fetchedAt: Date.now(), data: res.data }, MAX_ITEM_CACHE);
-      return res.data;
+    const data = res.data;
+    if (data && typeof data === "object" && !Array.isArray(data) && (data.name || data.id || Array.isArray(data.variations))) {
+      setBoundedCache(itemJsonCache, itemId, { fetchedAt: Date.now(), data }, MAX_ITEM_CACHE);
+      return data;
     }
   } catch {
     return null;
@@ -329,6 +330,7 @@ function toSafeImageUrl(raw: string | undefined): string {
   try {
     const parsed = new URL(normalized);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    if (parsed.username || parsed.password) return "";
     return parsed.toString();
   } catch {
     return "";
@@ -398,7 +400,7 @@ async function fetchBoothSearchPage(
   subCategory: BoothMusicSubCategory = "all"
 ): Promise<BoothMusicItem[]> {
   const digitalParam = digitalOnly ? "&type=digital" : "";
-  const categorySlug = SUBCATEGORY_SLUG[subCategory] || "音楽";
+  const categorySlug = Object.hasOwn(SUBCATEGORY_SLUG, subCategory) ? SUBCATEGORY_SLUG[subCategory] : "音楽";
   // 리다이렉트 없는 정규 경로(/ja/browse/{카테고리}) + in_stock=true로 검색당 1회 HTTP 요청만 수행
   const url = `https://booth.pm/ja/browse/${encodeURIComponent(categorySlug)}?q=${encodeURIComponent(query)}&max_price=${maxPrice}&sort=${sortParam}${digitalParam}&in_stock=true`;
 
@@ -518,15 +520,27 @@ function applyLicenseAndVocalAnalysis(detail: BoothItemDetail, descText: string,
     detail.vocalClues.push("오프보컬(Off Vocal/반주 전용) 음원");
     detail.termsClues.push("노래 커버/2차 창작 영상 제작용 반주 음원 제공");
   } else {
-    detail.vocalType = detectVocalType(fullAnalysisText);
+    const hasVocaloid = VOCALOID_REGEX.test(fullAnalysisText);
+    const hasAiSynth = AI_SYNTH_REGEX.test(fullAnalysisText);
+    const hasHumanVocal = HUMAN_VOCAL_REGEX.test(fullAnalysisText);
 
-    if (VOCALOID_REGEX.test(fullAnalysisText)) {
+    if (hasVocaloid) {
+      detail.vocalType = "Vocaloid";
       detail.vocalClues.push("보컬로이드(하츠네 미쿠/테토 등) 보컬 곡");
+    } else if (hasAiSynth) {
+      detail.vocalType = "AI/SynthV";
+    } else if (hasHumanVocal) {
+      detail.vocalType = "Human";
+    } else if (isBgmOrSeText(fullAnalysisText)) {
+      detail.vocalType = "Instrumental";
+    } else {
+      detail.vocalType = "Unknown";
     }
-    if (AI_SYNTH_REGEX.test(fullAnalysisText)) {
+
+    if (hasAiSynth) {
       detail.vocalClues.push("Synthesizer V / CeVIO / VoiSona 음성 합성 보컬 곡");
     }
-    if (HUMAN_VOCAL_REGEX.test(fullAnalysisText)) {
+    if (hasHumanVocal) {
       detail.vocalClues.push("버튜버 / 인디 아티스트 / 동인 가창 보컬 트랙");
     }
 
@@ -704,6 +718,9 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
     detail.shopName = $(".shop-name").first().text().trim() || titleParts[1]?.trim() || "";
 
     const descText = $(".description").text().trim() || $("meta[property='og:description']").attr("content") || "";
+    if (!detail.title && !detail.price && !descText) {
+      throw new Error("상품 상세 정보 대신 다른 화면이 돌아왔습니다(점검 중이거나 화면이 바뀌었을 수 있음)");
+    }
     const normalizedDesc = descText.replace(WHITESPACE_REGEX, " ").trim();
     detail.descriptionSnippet = normalizedDesc.slice(0, 350) + (normalizedDesc.length > 350 ? "..." : "");
 

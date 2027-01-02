@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import axios from "axios";
-import { inspectBoothItem, searchBoothMusicWithMeta } from "../dist/booth.js";
+import { inspectBoothItem, isOffVocalOnlyTitle, searchBoothMusicWithMeta } from "../dist/booth.js";
 
 const reply = (html, status = 200) => {
   axios.defaults.adapter = async config => ({ data: html, status, statusText: "", headers: { "content-type": "text/html" }, config });
@@ -100,4 +100,38 @@ test("잘못된 data-original 썸네일은 img[src]로 폴백하고 멀티라인
   assert.equal(detail.vocalType, "Instrumental");
   assert.equal(detail.isVocal, false);
   assert.deepEqual(detail.audioFormats, ["WAV"]);
+});
+
+test("EP·Vo 단어 경계로 영단어 오탐을 막고 전각 괄호 오프보컬 전용 제목을 거른다", async () => {
+  assert.equal(isOffVocalOnlyTitle("星屑（オフボーカル）"), true);
+  assert.equal(isOffVocalOnlyTitle("夜空（Off Vocal）"), true);
+  assert.equal(isOffVocalOnlyTitle("［Off Vocal］星屑"), true);
+  assert.equal(isOffVocalOnlyTitle("星屑（オフボーカル付）"), false);
+
+  const cards = [
+    `<div class="item-card__wrap"><div class="item-card__title"><a href="https://booth.pm/ja/items/30">Deep Sleep Ambient</a></div>¥ 300</div>`,
+    `<div class="item-card__wrap"><div class="item-card__title"><a href="https://booth.pm/ja/items/31">BGM素材集 Vol.1</a></div>¥ 300</div>`,
+    `<div class="item-card__wrap"><div class="item-card__title"><a href="https://booth.pm/ja/items/32">Night Mini EP</a></div>¥ 500</div>`,
+    `<div class="item-card__wrap"><div class="item-card__title"><a href="https://booth.pm/ja/items/33">星屑（オフボーカル）</a></div>¥ 300</div>`,
+    `<div class="item-card__wrap"><div class="item-card__title"><a href="https://booth.pm/ja/items/34">Cred Track</a></div><img src="https://user:pass@booth.pximg.net/secret.jpg">¥ 300</div>`
+  ].join("");
+  reply(`<html><body>${cards}</body></html>`);
+  const res = await search("경계 및 전각 검증");
+  const byId = Object.fromEntries(res.items.map(it => [it.id, it]));
+  assert.equal(byId["30"].vocalType, "Unknown");
+  assert.equal(byId["30"].isVocal, false);
+  assert.equal(byId["31"], undefined);
+  assert.equal(byId["32"].vocalType, "Human");
+  assert.equal(byId["32"].isVocal, true);
+  assert.equal(byId["33"], undefined);
+  assert.equal(byId["34"].thumbnailUrl, "");
+
+  axios.defaults.adapter = async config => {
+    if (String(config.url).endsWith(".json")) {
+      return { data: {}, status: 200, statusText: "", headers: { "content-type": "application/json" }, config };
+    }
+    return { data: "<html><body><div>maintenance</div></body></html>", status: 200, statusText: "", headers: { "content-type": "text/html" }, config };
+  };
+  const emptyFallback = await inspectBoothItem("https://booth.pm/ja/items/77777");
+  assert.match(emptyFallback.error, /다른 화면/);
 });
