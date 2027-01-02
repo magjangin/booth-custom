@@ -26,12 +26,15 @@ test("점검·확인 화면은 결과 없음이 아니라 실패로 알리고, �
   assert.equal(again.cached, false);
 });
 
-test("비허용 shopUrl은 제거하고 규약 혼재 시 더 엄격한 조건을 우선한다", async () => {
-  const spoofedCard = `<div class="item-card__wrap"><div class="item-card__title"><a href="https://booth.pm/ja/items/2">初音ミク ボーカル曲 2</a></div><a href="https://evil.example/?x=.booth.pm">Evil</a>¥ 500</div>`;
-  reply(`<html><body>${spoofedCard}</body></html>`);
+test("비허용 shopUrl과 thumbnailUrl은 제거하고 규약 혼재 시 더 엄격한 조건을 우선한다", async () => {
+  const spoofedCard = `<div class="item-card__wrap"><div class="item-card__title"><a href="https://booth.pm/ja/items/2">初音ミク ボーカル曲 2</a></div><img src="javascript:alert(1)"><a href="https://evil.example/?x=.booth.pm">Evil</a>¥ 500</div>`;
+  const protoRelCard = `<div class="item-card__wrap"><div class="item-card__title"><a href="https://booth.pm/ja/items/3">初音ミク ボーカル曲 3</a></div><img data-original="//booth.pximg.net/test.jpg">¥ 500</div>`;
+  reply(`<html><body>${spoofedCard}${protoRelCard}</body></html>`);
   const res = await search("shopUrl 검증");
-  assert.equal(res.items.length, 1);
+  assert.equal(res.items.length, 2);
   assert.equal(res.items[0].shopUrl, "");
+  assert.equal(res.items[0].thumbnailUrl, "");
+  assert.equal(res.items[1].thumbnailUrl, "https://booth.pximg.net/test.jpg");
 
   axios.defaults.adapter = async config => ({
     data: {

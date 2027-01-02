@@ -341,7 +341,7 @@ export function walkLibrary(root: string, readDir: ReadDir = readDirents): Libra
   return walked;
 }
 
-function emptyIndex(directory: string, warning: string): OwnedLibraryIndex {
+function emptyIndex(directory: string, warning?: string): OwnedLibraryIndex {
   return {
     directory,
     scanned: false,
@@ -350,7 +350,7 @@ function emptyIndex(directory: string, warning: string): OwnedLibraryIndex {
     entries: [],
     exactKeyMap: new Map(),
     searchableEntries: [],
-    warning
+    ...(warning ? { warning } : {})
   };
 }
 
@@ -509,7 +509,11 @@ export function filterOwnedItems<T extends { title: string }>(
   libraryScan: LibraryScanSummary;
 } {
   const enabled = options.excludeOwned !== false;
-  const index = options.preScannedIndex ?? scanOwnedLibrary(options.libraryDir);
+  const index: OwnedLibraryIndex = options.preScannedIndex ?? (
+    enabled
+      ? scanOwnedLibrary(options.libraryDir)
+      : emptyIndex(options.libraryDir?.trim() ? options.libraryDir : "")
+  );
   const related = index.scanned
     ? findRelatedOwnedEntries(index, options.query, 30)
     : { count: 0, names: [] };

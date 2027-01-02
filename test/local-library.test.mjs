@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildLibraryIndex,
+  filterOwnedItems,
   findOwnedMatch,
   findRelatedOwnedEntries,
   scanOwnedLibrary,
@@ -90,4 +91,16 @@ test("개수 제한이 숫자가 아니거나 음수여도 안전하다", () => 
     assert.equal(findRelatedOwnedEntries(index, "lofi", Number.POSITIVE_INFINITY).names.length, 1);
     assert.equal(findRelatedOwnedEntries(index, "lofi", -5).names.length, 0);
   });
+});
+
+test("excludeOwned가 false면 위험하거나 없는 경로도 스캔하지 않는다", () => {
+  const blocked = filterOwnedItems(
+    [{ title: "sample track", url: "https://example.com/1" }],
+    item => item.url,
+    { excludeOwned: false, libraryDir: "\\\\server\\share\\blocked" }
+  );
+  assert.equal(blocked.libraryScan.enabled, false);
+  assert.equal(blocked.libraryScan.scanned, false);
+  assert.equal(blocked.libraryScan.warning, undefined);
+  assert.equal(blocked.kept.length, 1);
 });
