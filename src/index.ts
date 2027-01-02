@@ -6,7 +6,7 @@ import { inspectBoothItem, searchBoothMusicWithMeta } from "./booth.js";
 // 도구 인자는 z.strictObject로 받는다. 모르는 인자를 버리면 이름을 잘못 적은 조건(limit ↔ maxResults 등)이 빠진 채 검색해 맞는 답처럼 보인다.
 const server = new McpServer({
   name: "booth-music-finder-mcp",
-  version: "1.4.15"
+  version: "1.4.16"
 });
 
 // 도구 1: BOOTH 디지털 DL 보컬 곡 위주 음악 검색
