@@ -1,16 +1,23 @@
-import { existsSync, readdirSync } from "node:fs";
+// booth-music-finder·japan-vocal-bgm·western-royalty-free 세 레포가 같은 파일을 쓴다. 고치면 세 곳에 모두 복사한다.
+import { existsSync, readdirSync, type Dirent } from "node:fs";
 import { basename, extname, join, relative, resolve } from "node:path";
 
 export const DEFAULT_ROYALTY_FREE_LIBRARY_DIR =
   process.env.ROYALTY_FREE_LIBRARY_DIR || "H:\\유튜브 곡 모음\\음악원본 저작권 X";
 
 const CACHE_TTL_MS = 60 * 1000;
-const MAX_LIBRARY_CACHE = 10;
+const MAX_LIBRARY_CACHE_ENTRIES = 16;
+const MAX_WALK_DEPTH = 20;
+// 실제 보유 폴더(음악원본 저작권 O)가 3만 5천 항목을 넘는다. 상한에 걸리면 보유 곡을 신규로 추천하게 된다.
+const MAX_WALK_ENTRIES = 200000;
 const AUDIO_EXT_REGEX = /\.(mp3|wav|flac|m4a|ogg|opus|aac)$/i;
 const CJK_KANA_HANGUL_REGEX = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
+const WINDOWS_RESERVED_NAME_REGEX = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9]|LPT[1-9]) *(?:\.|$)/i;
+const PATH_CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
 
 const IGNORED_FOLDERS = new Set([
   "dova-syndrome",
+  "dovasyndrome",
   "dova",
   "마왕혼",
   "maou",
@@ -86,7 +93,7 @@ export interface OwnedEntry {
   relativePath: string;
   kind: "file" | "folder";
   keys: string[];
-  haystack: string;
+  haystack?: string;
 }
 
 export interface OwnedLibraryIndex {
@@ -97,6 +104,7 @@ export interface OwnedLibraryIndex {
   entries: OwnedEntry[];
   exactKeyMap: Map<string, OwnedEntry>;
   searchableEntries: Array<{ key: string; isCjk: boolean; entry: OwnedEntry }>;
+  /** 보유 곡을 다 확인하지 못했을 때의 안내. 없으면 전부 확인했다. */
   warning?: string;
 }
 
@@ -164,14 +172,54 @@ const QUERY_ALIAS_GROUPS: string[][] = [
 
 const libraryCache = new Map<string, { scannedAt: number; index: OwnedLibraryIndex }>();
 
-function setBoundedLibraryCache(key: string, value: { scannedAt: number; index: OwnedLibraryIndex }) {
+function setBoundedLibraryCache(key: string, index: OwnedLibraryIndex): void {
   if (libraryCache.has(key)) {
     libraryCache.delete(key);
-  } else if (libraryCache.size >= MAX_LIBRARY_CACHE) {
+  } else if (libraryCache.size >= MAX_LIBRARY_CACHE_ENTRIES) {
     const oldest = libraryCache.keys().next().value;
     if (oldest !== undefined) libraryCache.delete(oldest);
   }
-  libraryCache.set(key, value);
+  libraryCache.set(key, { scannedAt: Date.now(), index });
+}
+
+export function validateLibraryDir(rawDir: string): { valid: boolean; normalized?: string; reason?: string } {
+  if (typeof rawDir !== "string" || rawDir.length === 0) {
+    return { valid: false, reason: "빈 경로입니다." };
+  }
+  if (PATH_CONTROL_CHAR_REGEX.test(rawDir)) {
+    return { valid: false, reason: "경로에 제어 문자가 포함되어 있습니다." };
+  }
+  if (!rawDir.trim()) {
+    return { valid: false, reason: "공백만 있는 경로입니다." };
+  }
+  // UNC 및 Windows 디바이스 네임스페이스 차단 (\\server\share, \\?\..., \\.\..., //server/...)
+  if (/^(?:\\\\|\/\/)/.test(rawDir.trimStart())) {
+    return { valid: false, reason: "UNC 또는 디바이스 경로는 허용되지 않습니다." };
+  }
+
+  // 드라이브 문자 콜론(예: C:\) 외의 콜론(ADS 등) 차단
+  const withoutDrive = rawDir.replace(/^[a-zA-Z]:(?=[\\/]|$)/, "");
+  if (withoutDrive.includes(":")) {
+    return { valid: false, reason: "허용되지 않는 콜론(:) 표기가 포함된 경로입니다." };
+  }
+
+  // 원본 세그먼트 기준 검증 (resolve/trim 전에 .., 끝 점/공백, 예약 장치명 검사)
+  const segments = withoutDrive.split(/[\\/]+/).filter(seg => seg.length > 0);
+  for (const seg of segments) {
+    if (seg === "..") {
+      return { valid: false, reason: "상위 경로 순회(..)는 허용되지 않습니다." };
+    }
+    if (seg !== "." && /[.\s]$/.test(seg)) {
+      return { valid: false, reason: `경로 세그먼트 끝의 점 또는 공백은 허용되지 않습니다: ${seg}` };
+    }
+    const baseSeg = seg.replace(/[.\s]+$/, "");
+    if (WINDOWS_RESERVED_NAME_REGEX.test(baseSeg)) {
+      return { valid: false, reason: `Windows 예약 장치명은 허용되지 않습니다: ${seg}` };
+    }
+  }
+
+  const normalized = resolve(rawDir).replace(/[\\/]+$/, "") || resolve(rawDir);
+  return { valid: true, normalized };
 }
 
 function stripNoiseAndNormalize(input: string): string {
@@ -226,139 +274,132 @@ export function extractComparableKeys(rawName: string): string[] {
   return Array.from(keys);
 }
 
-const WINDOWS_RESERVED_NAME_REGEX = /^(con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])(\.|$)/i;
-const UNC_OR_DEVICE_PATH_REGEX = /^(\\\\|\/\/|\\[?]{2}\\)/;
-const PATH_CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
-const MAX_SCAN_DEPTH = 16;
-const MAX_WALK_ENTRIES = 200000;
+type ReadDir = (dir: string) => Dirent[];
 
-function isUnsafeLibraryDir(dir: string): boolean {
-  if (!dir || PATH_CONTROL_CHAR_REGEX.test(dir) || UNC_OR_DEVICE_PATH_REGEX.test(dir)) {
-    return true;
-  }
-  const segments = dir.split(/[\\/]+/).filter(Boolean);
-  for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i];
-    if (i === 0 && /^[a-z]:$/i.test(seg)) continue;
-    if (seg.includes(":")) return true;
-    const stripped = seg.replace(/[. ]+$/, "");
-    if (!stripped || stripped === "..") return true;
-    if (WINDOWS_RESERVED_NAME_REGEX.test(stripped)) return true;
-  }
-  return false;
+const readDirents: ReadDir = dir => readdirSync(dir, { withFileTypes: true });
+
+interface LibraryWalk {
+  folders: number;
+  audioFiles: number;
+  entries: OwnedEntry[];
+  /** 깊이·개수 상한에 걸려 멈췄다. */
+  truncated: boolean;
+  /** 열지 못한 폴더 수. 그 안의 보유 곡은 확인하지 못했다. */
+  unreadable: number;
 }
 
-export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
-  const dir = (customDir && customDir.trim()) || DEFAULT_ROYALTY_FREE_LIBRARY_DIR;
-  const emptyIndex: OwnedLibraryIndex = {
-    directory: dir,
-    scanned: false,
-    ownedFoldersCount: 0,
-    ownedAudioCount: 0,
-    entries: [],
-    exactKeyMap: new Map(),
-    searchableEntries: []
+function toEntry(rawName: string, relativePath: string, kind: OwnedEntry["kind"]): OwnedEntry | undefined {
+  const keys = extractComparableKeys(rawName);
+  if (keys.length === 0) return undefined;
+  return { rawName, relativePath, kind, keys, haystack: `${relativePath} ${rawName}`.normalize("NFKC").toLowerCase() };
+}
+
+/** "BGM", "NCS"처럼 분류용으로 쓰는 폴더 이름은 앨범 이름으로 보지 않는다. */
+function isAlbumFolder(name: string): boolean {
+  return !IGNORED_FOLDERS.has(toCompactKey(name)) && !IGNORED_FOLDERS.has(name.toLowerCase());
+}
+
+export function walkLibrary(root: string, readDir: ReadDir = readDirents): LibraryWalk {
+  const walked: LibraryWalk = { folders: 0, audioFiles: 0, entries: [], truncated: false, unreadable: 0 };
+  let visited = 0;
+  const add = (entry: OwnedEntry | undefined) => {
+    if (entry) walked.entries.push(entry);
   };
 
-  if (isUnsafeLibraryDir(dir)) {
-    emptyIndex.warning = "로컬 음원 폴더 경로가 안전 검사에서 차단되었습니다.";
-    return emptyIndex;
-  }
-
-  const cacheKey = resolve(dir).normalize("NFC").replace(/[\\/]+$/, "").toLowerCase();
-  const cached = libraryCache.get(cacheKey);
-  if (cached && Date.now() - cached.scannedAt < CACHE_TTL_MS) {
-    return cached.index;
-  }
-
-  const index: OwnedLibraryIndex = emptyIndex;
-
-  if (!existsSync(dir)) {
-    index.warning = "로컬 음원 폴더를 찾지 못해 보유 곡을 제외하지 못했습니다.";
-    setBoundedLibraryCache(cacheKey, { scannedAt: Date.now(), index });
-    return index;
-  }
-
-  index.scanned = true;
-  let visitedCount = 0;
-  let truncated = false;
-
-  const walk = (currentDir: string, depth: number) => {
-    if (depth > MAX_SCAN_DEPTH || visitedCount >= MAX_WALK_ENTRIES) {
-      truncated = true;
+  const visit = (currentDir: string, depth: number) => {
+    if (depth > MAX_WALK_DEPTH) {
+      walked.truncated = true;
       return;
     }
-    let dirents;
+    let dirents: Dirent[];
     try {
-      dirents = readdirSync(currentDir, { withFileTypes: true });
+      dirents = readDir(currentDir);
     } catch {
+      walked.unreadable++;
       return;
     }
 
     for (const d of dirents) {
       if (d.isSymbolicLink()) continue;
-      if (visitedCount >= MAX_WALK_ENTRIES) {
-        truncated = true;
+      if (visited >= MAX_WALK_ENTRIES) {
+        walked.truncated = true;
         return;
       }
-      visitedCount++;
+      visited++;
       const fullPath = join(currentDir, d.name);
-      const relPath = relative(dir, fullPath);
       if (d.isDirectory()) {
-        index.ownedFoldersCount++;
-        if (depth >= 2) {
-          const compactFolder = toCompactKey(d.name);
-          if (!IGNORED_FOLDERS.has(compactFolder) && !IGNORED_FOLDERS.has(d.name.toLowerCase())) {
-            const keys = extractComparableKeys(d.name);
-            if (keys.length > 0) {
-              index.entries.push({
-                rawName: d.name,
-                relativePath: relPath,
-                kind: "folder",
-                keys,
-                haystack: relPath.normalize("NFKC").toLowerCase()
-              });
-            }
-          }
-        }
-        walk(fullPath, depth + 1);
+        walked.folders++;
+        if (depth >= 2 && isAlbumFolder(d.name)) add(toEntry(d.name, relative(root, fullPath), "folder"));
+        visit(fullPath, depth + 1);
       } else if (d.isFile() && AUDIO_EXT_REGEX.test(d.name)) {
-        index.ownedAudioCount++;
-        const base = basename(d.name, extname(d.name));
-        const keys = extractComparableKeys(base);
-        if (keys.length > 0) {
-          index.entries.push({
-            rawName: base,
-            relativePath: relPath,
-            kind: "file",
-            keys,
-            haystack: `${relPath} ${base}`.normalize("NFKC").toLowerCase()
-          });
-        }
+        walked.audioFiles++;
+        add(toEntry(basename(d.name, extname(d.name)), relative(root, fullPath), "file"));
       }
     }
   };
+  visit(root, 1);
+  return walked;
+}
 
-  walk(dir, 1);
+function emptyIndex(directory: string, warning: string): OwnedLibraryIndex {
+  return {
+    directory,
+    scanned: false,
+    ownedFoldersCount: 0,
+    ownedAudioCount: 0,
+    entries: [],
+    exactKeyMap: new Map(),
+    searchableEntries: [],
+    warning
+  };
+}
 
-  if (truncated) {
-    index.warning = `로컬 음원 폴더 스캔이 안전 상한(깊이 ${MAX_SCAN_DEPTH}, 항목 ${MAX_WALK_ENTRIES})에 도달해 일부만 확인했습니다.`;
-  }
-
-  for (const entry of index.entries) {
-    for (const k of entry.keys) {
-      if (!index.exactKeyMap.has(k)) {
-        index.exactKeyMap.set(k, entry);
-      }
-      index.searchableEntries.push({
-        key: k,
-        isCjk: CJK_KANA_HANGUL_REGEX.test(k),
-        entry
-      });
+export function buildLibraryIndex(directory: string, walked: LibraryWalk): OwnedLibraryIndex {
+  const exactKeyMap = new Map<string, OwnedEntry>();
+  const searchableEntries: OwnedLibraryIndex["searchableEntries"] = [];
+  for (const entry of walked.entries) {
+    for (const key of entry.keys) {
+      if (!exactKeyMap.has(key)) exactKeyMap.set(key, entry);
+      searchableEntries.push({ key, isCjk: CJK_KANA_HANGUL_REGEX.test(key), entry });
     }
   }
 
-  setBoundedLibraryCache(cacheKey, { scannedAt: Date.now(), index });
+  const warnings: string[] = [];
+  if (walked.truncated) {
+    warnings.push(`로컬 음원 폴더 스캔이 안전 상한(깊이 ${MAX_WALK_DEPTH}, 항목 ${MAX_WALK_ENTRIES})에 도달해 일부만 확인했습니다.`);
+  }
+  if (walked.unreadable > 0) {
+    warnings.push(`로컬 음원 폴더 ${walked.unreadable}곳을 읽지 못해 그 안의 보유 곡은 제외하지 못했습니다.`);
+  }
+  return {
+    directory,
+    scanned: true,
+    ownedFoldersCount: walked.folders,
+    ownedAudioCount: walked.audioFiles,
+    entries: walked.entries,
+    exactKeyMap,
+    searchableEntries,
+    ...(warnings.length > 0 ? { warning: warnings.join(" ") } : {})
+  };
+}
+
+export function scanOwnedLibrary(customDir?: string): OwnedLibraryIndex {
+  const rawDir = customDir?.trim() ? customDir : DEFAULT_ROYALTY_FREE_LIBRARY_DIR;
+  const { normalized: dir, reason } = validateLibraryDir(rawDir);
+  if (!dir) {
+    return emptyIndex(rawDir, `로컬 음원 폴더 경로가 차단되어 보유 곡을 제외하지 못했습니다: ${reason}`);
+  }
+
+  const cacheKey = dir.normalize("NFC").toLowerCase();
+  const cached = libraryCache.get(cacheKey);
+  if (cached && Date.now() - cached.scannedAt < CACHE_TTL_MS) {
+    return cached.index;
+  }
+
+  const index = existsSync(dir)
+    ? buildLibraryIndex(dir, walkLibrary(dir))
+    : emptyIndex(dir, "로컬 음원 폴더를 찾지 못해 보유 곡을 제외하지 못했습니다.");
+  setBoundedLibraryCache(cacheKey, index);
   return index;
 }
 
@@ -439,7 +480,9 @@ export function findRelatedOwnedEntries(
   const matched: OwnedEntry[] = [];
   for (const entry of index.entries) {
     if (seenPaths.has(entry.relativePath)) continue;
-    if (terms.some(term => entry.haystack.includes(term))) {
+    // 맥에서 만든 이름은 "が"가 か+゛로 풀려 있어, 검색어와 같은 모양으로 맞춘 뒤 비교한다.
+    const haystack = entry.haystack ?? `${entry.relativePath} ${entry.rawName}`.normalize("NFKC").toLowerCase();
+    if (terms.some(term => haystack.includes(term))) {
       seenPaths.add(entry.relativePath);
       matched.push(entry);
     }
