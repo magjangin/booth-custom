@@ -160,6 +160,36 @@ const GENERIC_QUERY_TOKENS = new Set([
   "version"
 ]);
 
+/** 곡·앨범을 가리키지 못하는 말. 이런 말로만 된 이름(예: "フリーBGM")끼리는 겹쳐도 같은 곡이 아니다. */
+const GENERIC_NAME_WORDS = [
+  ...STOPWORDS,
+  ...GENERIC_QUERY_TOKENS,
+  "フリー",
+  "フリー素材",
+  "無料",
+  "著作権フリー",
+  "音楽",
+  "音源",
+  "楽曲",
+  "素材",
+  "効果音",
+  "歌つき",
+  "歌付き",
+  "歌あり",
+  "歌もの",
+  "ダウンロード",
+  "配布",
+  "무료",
+  "음악",
+  "음원",
+  "브금",
+  "보컬",
+  "download",
+  "nocopyright",
+  "soundtrack",
+  "background"
+].map(toCompactKey);
+
 const QUERY_ALIAS_GROUPS: string[][] = [
   ["東方", "동방", "touhou"],
   ["初音ミク", "ミク", "하츠네미쿠", "미쿠", "hatsunemiku", "miku"],
@@ -224,8 +254,9 @@ export function validateLibraryDir(rawDir: string): { valid: boolean; normalized
 
 function stripNoiseAndNormalize(input: string): string {
   let s = input.normalize("NFKC");
-  // 파이프 뒤 메타정보 제거 (예: "| NCS - Copyright Free Music")
-  s = s.split(/\s*[|｜]\s*/)[0] || s;
+  // 파이프로 나뉜 메타정보 제거 (예: "| NCS - Copyright Free Music"). 앞이 "フリーBGM" 같은 분류뿐이면 그다음 조각이 이름이다.
+  const segments = s.split(/\s*[|｜]\s*/).filter(Boolean);
+  s = segments.find(segment => !isGenericName(toCompactKey(segment))) ?? segments[0] ?? s;
   // 선행 트랙 번호 제거 (예: "00-01-", "01. ", "1-13. ")
   s = s.replace(/^\d{1,3}(?:[-_]\d{1,2})?[\s._-]+/, "");
   // 에디션/포맷/인스트 괄호 및 표기 제거
@@ -240,8 +271,20 @@ function toCompactKey(s: string): string {
   return s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 }
 
+/** 흔한 말만 이어 붙인 이름인가. */
+function isGenericName(key: string): boolean {
+  const reachable = new Set([0]);
+  for (let at = 0; at < key.length; at++) {
+    if (!reachable.has(at)) continue;
+    for (const word of GENERIC_NAME_WORDS) {
+      if (key.startsWith(word, at)) reachable.add(at + word.length);
+    }
+  }
+  return reachable.has(key.length);
+}
+
 function isValidKey(key: string): boolean {
-  if (!key || STOPWORDS.has(key)) return false;
+  if (isGenericName(key)) return false;
   if (CJK_KANA_HANGUL_REGEX.test(key)) {
     return key.length >= 3;
   }

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildLibraryIndex,
+  extractComparableKeys,
   filterOwnedItems,
   findOwnedMatch,
   findRelatedOwnedEntries,
@@ -103,4 +104,18 @@ test("excludeOwned가 false면 위험하거나 없는 경로도 스캔하지 않
   assert.equal(blocked.libraryScan.scanned, false);
   assert.equal(blocked.libraryScan.warning, undefined);
   assert.equal(blocked.kept.length, 1);
+});
+
+test("흔한 말뿐인 이름이 겹친다고 보유 곡으로 보지 않는다", () => {
+  const owned = ["【フリーBGM_歌つき】 Umbrella_Mai 【Synthesizer V】", "本当の曲名"];
+  const index = buildLibraryIndex("x", {
+    folders: 0, audioFiles: 2, truncated: false, unreadable: 0,
+    entries: owned.map(name => ({ rawName: name, relativePath: name, kind: "file", keys: extractComparableKeys(name) }))
+  });
+  assert.equal(findOwnedMatch(index, "フリーBGM｜無料・商用利用OKの音楽素材｜こんとどぅふぇ").matched, false);
+  assert.equal(findOwnedMatch(index, "フリーBGM 歌つき").matched, false);
+  assert.equal(findOwnedMatch(index, "Umbrella_Mai").matched, true);
+  // 앞 조각이 분류뿐이면 뒤 조각이 곡 이름이다
+  assert.equal(findOwnedMatch(index, "フリーBGM｜本当の曲名").matchedOwned, "本当の曲名");
+  assert.deepEqual(extractComparableKeys("Free Vocal Music"), []);
 });
