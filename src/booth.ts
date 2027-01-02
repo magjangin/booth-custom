@@ -20,14 +20,28 @@ function isAllowedPort(port: unknown): boolean {
 }
 
 const ITEM_ID_REGEX = /items\/([0-9]+)/;
+const ITEM_PATH_ID_REGEX = /\/items\/(\d+)(?:\/|$)/;
 const SE_CATEGORY_REGEX = /効果音|SE素材|ASMR専用/i;
 const WHITESPACE_REGEX = /\s+/g;
-const PRICE_YEN_REGEX = /¥\s*([0-9,]+)/;
-const PRICE_JPY_REGEX = /([0-9,]+)\s*JPY/;
+const PRICE_YEN_REGEX = /¥\s*(\d[\d,]*)/;
+const PRICE_JPY_REGEX = /(\d[\d,]*)\s*JPY/;
+const FREE_YEN_REGEX = /(?<![0-9,])0円/;
+const FREE_JPY_REGEX = /(?<![0-9,])0\s*JPY/i;
+const EMPTY_SEARCH_RESULT_REGEX = /見つかりませんでした|商品は0件/;
 const OFF_VOCAL_GLOBAL_REGEX = /off\s*vocal|オフボーカル/gi;
 const VOCAL_HINT_REGEX = /歌|ボーカル|vocal|vo\.|曲|シングル|ep|アルバム|feat\./i;
+const VOCAL_FALLBACK_REGEX = /歌|ボーカル|vocal|歌唱|歌入り|歌あり/i;
 const CD_MARKER_REGEX = /【CD】|CD・パッケージ版|CDのみ|送料無料|パッケージ版|郵送/i;
 const DL_MARKER_REGEX = /DL版|Digital|デジタル|データ版|ダウンロード|\bDL\b/i;
+const FORMAT_WAV_REGEX = /\bwav\b/i;
+const FORMAT_MP3_REGEX = /\bmp3\b/i;
+const FORMAT_FLAC_REGEX = /\bflac\b/i;
+const COMM_PROHIBITED_REGEX = /商用利用不可|商用利用禁止|商用不可|非営利のみ|非商用のみ|営利目的での使用(は)?禁止|営利利用禁止|営利不可/i;
+const COMM_ALLOWED_REGEX = /商用利用(可|OK|可能)|営利利用(可|OK|可能)|商用OK/i;
+const STREAM_PROHIBITED_REGEX = /配信での使用禁止|配信禁止|配信NG|動画使用不可|動画利用不可|動画での使用禁止|動画利用禁止|収益化不可|収益化禁止|YouTube(?:での)?(?:使用|収益化)(?:不可|禁止|NG)/i;
+const STREAM_ALLOWED_REGEX = /配信(での)?使用(OK|可|可能)|配信BGM|動画BGM(OK|可)|YouTube(での)?(使用|収益化)(OK|可|可能)|収益化(OK|可|可能)/i;
+const CREDIT_REQUIRED_REGEX = /クレジット(表記)?必須|クレジットを記載/i;
+const CREDIT_OPTIONAL_REGEX = /クレジット表記(は)?不要|クレジット不要|クレジット任意/i;
 
 function getBoothAxiosConfig() {
   return {
@@ -99,14 +113,19 @@ export function isOffVocalOnlyTitle(title: string): boolean {
   return OFF_VOCAL_ONLY_REGEX.test(title);
 }
 
-// 순수 악기/효과음 (보컬 단서가 없을 때 걸러내기 위한 단서)
-const BGM_SE_REGEX = /^(?=.*(?:BGM素材|効果音|SE素材|環境音|ジングル|インストのみ|instrumental\s*only))(?!(?:.*(?:ボーカル|歌|Vo|ミク|テト|Vocal|歌唱))).*$/i;
+// 순수 악기/효과음 (보컬 단서가 없을 때 걸러내기 위한 단서, 멀티라인 본문 대응 및 백트래킹 방지)
+const BGM_SE_HINT_REGEX = /BGM素材|効果音|SE素材|環境音|ジングル|インストのみ|instrumental\s*only/i;
+const BGM_SE_VOCAL_OVERRIDE_REGEX = /ボーカル|歌|Vo|ミク|テト|Vocal|歌唱/i;
+
+function isBgmOrSeText(text: string): boolean {
+  return BGM_SE_HINT_REGEX.test(text) && !BGM_SE_VOCAL_OVERRIDE_REGEX.test(text);
+}
 
 function detectVocalType(text: string): "Vocaloid" | "Human" | "AI/SynthV" | "Instrumental" | "Unknown" {
   if (VOCALOID_REGEX.test(text)) return "Vocaloid";
   if (AI_SYNTH_REGEX.test(text)) return "AI/SynthV";
   if (HUMAN_VOCAL_REGEX.test(text)) return "Human";
-  if (BGM_SE_REGEX.test(text)) return "Instrumental";
+  if (isBgmOrSeText(text)) return "Instrumental";
   return "Unknown";
 }
 
@@ -139,8 +158,9 @@ export function assertValidBoothUrl(rawUrl: string): URL {
 export async function fetchBoothItemJson(itemId: string): Promise<any | null> {
   if (!/^\d+$/.test(itemId)) return null;
   const cached = itemJsonCache.get(itemId);
-  if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
-    return cached.data;
+  if (cached) {
+    if (Date.now() - cached.fetchedAt < CACHE_TTL_MS) return cached.data;
+    itemJsonCache.delete(itemId);
   }
   try {
     const res = await axios.get(`https://booth.pm/ja/items/${itemId}.json`, getBoothAxiosConfig());
@@ -232,16 +252,17 @@ function flattenTracks(itemJson: any): BoothTrackInfo[] {
 type SearchCard = BoothMusicItem & { _hasDlMarker: boolean };
 type CheerioPage = ReturnType<typeof loadHtml>;
 type CheerioNode = Parameters<CheerioPage>[0];
+type CheerioSelection = ReturnType<CheerioPage>;
 
 /** 카드의 제목과 상품 주소. 제목 칸이 비면 상품 링크 가운데 글이 가장 긴 것을 쓴다. */
-function readCardTitle($: CheerioPage, wrap: CheerioNode): { title: string; itemUrl: string } | null {
-  const titleLink = $(wrap).find(".item-card__title a").first();
+function readCardTitle($: CheerioPage, $wrap: CheerioSelection): { title: string; itemUrl: string } | null {
+  const titleLink = $wrap.find(".item-card__title a").first();
   let title = titleLink.text().trim();
-  let itemUrl = titleLink.attr("href") || "";
+  let itemUrl = titleLink.attr("href")?.trim() || "";
   if (!itemUrl || !title) {
-    $(wrap).find("a[href*='/items/']").each((_, a) => {
+    $wrap.find("a[href*='/items/']").each((_, a) => {
       const t = $(a).text().trim();
-      const h = $(a).attr("href") || "";
+      const h = $(a).attr("href")?.trim() || "";
       if (t.length > title.length) {
         title = t;
         itemUrl = h;
@@ -261,10 +282,10 @@ function readCardTitle($: CheerioPage, wrap: CheerioNode): { title: string; item
   return { title, itemUrl };
 }
 
-function readCardShop($: CheerioPage, wrap: CheerioNode): { shopName: string; shopUrl: string } {
-  const shopLink = $(wrap).find("a[href*='.booth.pm']").first();
+function readCardShop($wrap: CheerioSelection): { shopName: string; shopUrl: string } {
+  const shopLink = $wrap.find("a[href*='.booth.pm']").first();
   const shopName = shopLink.text().trim() || "BOOTH Shop";
-  const href = shopLink.attr("href") || "";
+  const href = shopLink.attr("href")?.trim() || "";
   if (!href) return { shopName, shopUrl: "" };
   try {
     return { shopName, shopUrl: assertValidBoothUrl(href.startsWith("//") ? `https:${href}` : href).toString() };
@@ -277,7 +298,7 @@ function readCardShop($: CheerioPage, wrap: CheerioNode): { shopName: string; sh
 function readCardPrice(wrapText: string): { price: string; numericPrice: number } {
   const match = wrapText.match(PRICE_YEN_REGEX) || wrapText.match(PRICE_JPY_REGEX);
   if (match) return { price: `¥ ${match[1]}`, numericPrice: parseInt(match[1].replace(/,/g, ""), 10) };
-  if (wrapText.includes("無料") || wrapText.includes("0円") || wrapText.includes("0 JPY")) {
+  if (wrapText.includes("無料") || FREE_YEN_REGEX.test(wrapText) || FREE_JPY_REGEX.test(wrapText)) {
     return { price: "0 JPY (무료)", numericPrice: 0 };
   }
   return { price: "가격 확인 필요", numericPrice: -1 };
@@ -316,19 +337,20 @@ function toSafeImageUrl(raw: string | undefined): string {
 
 /** 검색 결과 카드 하나를 읽는다. 상품이 아니거나 효과음·반주만 있는 것(vocalOnly)이면 null. */
 function parseSearchCard($: CheerioPage, wrap: CheerioNode, vocalOnly: boolean, digitalOnly: boolean): SearchCard | null {
-  const link = readCardTitle($, wrap);
+  const $wrap = $(wrap);
+  const link = readCardTitle($, $wrap);
   if (!link) return null;
   const { title, itemUrl } = link;
 
-  const category = $(wrap).find(".item-card__category").first().text().trim() || "音楽";
+  const category = $wrap.find(".item-card__category").first().text().trim() || "音楽";
   if (SE_CATEGORY_REGEX.test(category)) return null;
 
-  const wrapText = $(wrap).text().replace(WHITESPACE_REGEX, " ");
+  const wrapText = $wrap.text().replace(WHITESPACE_REGEX, " ");
   const { vocalType, isVocal, hasOffVocal } = readCardVocal(title, wrapText);
-  if (vocalOnly && (vocalType === "Instrumental" || (!isVocal && BGM_SE_REGEX.test(`${title} ${wrapText}`)))) return null;
+  if (vocalOnly && (vocalType === "Instrumental" || (!isVocal && isBgmOrSeText(`${title} ${wrapText}`)))) return null;
 
   const { price, numericPrice } = readCardPrice(wrapText);
-  const { shopName, shopUrl } = readCardShop($, wrap);
+  const { shopName, shopUrl } = readCardShop($wrap);
   const hasDlMarker = DL_MARKER_REGEX.test(title);
   const idMatch = itemUrl.match(ITEM_ID_REGEX);
   return {
@@ -340,11 +362,10 @@ function parseSearchCard($: CheerioPage, wrap: CheerioNode, vocalOnly: boolean, 
     shopName,
     shopUrl,
     itemUrl,
-    thumbnailUrl: toSafeImageUrl(
-      $(wrap).find("[data-original]").attr("data-original") ||
-      $(wrap).find("[data-src]").attr("data-src") ||
-      $(wrap).find("img").attr("src")
-    ),
+    thumbnailUrl:
+      toSafeImageUrl($wrap.find("[data-original]").attr("data-original")) ||
+      toSafeImageUrl($wrap.find("[data-src]").attr("data-src")) ||
+      toSafeImageUrl($wrap.find("img").attr("src")),
     category,
     isVocal,
     vocalType,
@@ -394,7 +415,7 @@ async function fetchBoothSearchPage(
   const wrapNodes = $(".item-card__wrap");
   const cardNodes = wrapNodes.length > 0 ? wrapNodes : $(".item-card");
   // 점검·연령 확인 화면도 200으로 온다. 0건이라는 문구가 없으면 "없음"이 아니라 실패로 알린다.
-  if (cardNodes.length === 0 && !/見つかりませんでした|商品は0件/.test($("body").text())) {
+  if (cardNodes.length === 0 && !EMPTY_SEARCH_RESULT_REGEX.test($("body").text())) {
     throw new Error("검색 결과 대신 다른 화면이 돌아왔습니다(점검 중이거나 화면이 바뀌었을 수 있음)");
   }
   cardNodes.each((_, wrap) => {
@@ -461,8 +482,11 @@ export async function searchBoothMusicWithMeta(
   const cacheKey = `${cleanKeyword.normalize("NFC").toLowerCase()}::${cleanMaxPrice}::${sort}::${cleanLimit}::${vocalOnly}::${digitalOnly}::${subCategory}`;
 
   const cached = searchCache.get(cacheKey);
-  if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
-    return applyPostFilter(cached.items, true);
+  if (cached) {
+    if (Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+      return applyPostFilter(cached.items, true);
+    }
+    searchCache.delete(cacheKey);
   }
 
   let sortParam = "wish_list_count";
@@ -508,7 +532,7 @@ function applyLicenseAndVocalAnalysis(detail: BoothItemDetail, descText: string,
 
     detail.isVocal = detail.vocalType !== "Instrumental" && (
       detail.vocalClues.length > 0 ||
-      /歌|ボーカル|vocal|歌唱|歌入り|歌あり/i.test(fullAnalysisText)
+      VOCAL_FALLBACK_REGEX.test(fullAnalysisText)
     );
 
     if (OFF_VOCAL_REGEX.test(fullAnalysisText)) {
@@ -518,12 +542,12 @@ function applyLicenseAndVocalAnalysis(detail: BoothItemDetail, descText: string,
     }
   }
 
-  if (/\bwav\b/i.test(descText)) detail.audioFormats.push("WAV");
-  if (/\bmp3\b/i.test(descText)) detail.audioFormats.push("MP3");
-  if (/\bflac\b/i.test(descText)) detail.audioFormats.push("FLAC");
+  if (FORMAT_WAV_REGEX.test(descText)) detail.audioFormats.push("WAV");
+  if (FORMAT_MP3_REGEX.test(descText)) detail.audioFormats.push("MP3");
+  if (FORMAT_FLAC_REGEX.test(descText)) detail.audioFormats.push("FLAC");
 
-  const commProhibited = /商用利用不可|商用利用禁止|商用不可|非営利のみ|非商用のみ|営利目的での使用(は)?禁止|営利利用禁止|営利不可/i.test(descText);
-  const commAllowed = /商用利用(可|OK|可能)|営利利用(可|OK|可能)|商用OK/i.test(descText);
+  const commProhibited = COMM_PROHIBITED_REGEX.test(descText);
+  const commAllowed = COMM_ALLOWED_REGEX.test(descText);
   if (commProhibited) {
     detail.commercialUse = "Prohibited";
     detail.termsClues.push("상업적 이용 금지(商用利用不可/非営利のみ)");
@@ -532,8 +556,8 @@ function applyLicenseAndVocalAnalysis(detail: BoothItemDetail, descText: string,
     detail.termsClues.push("상업적 이용 허용(商用利用OK)");
   }
 
-  const streamProhibited = /配信での使用禁止|配信禁止|配信NG|動画使用不可|動画利用不可|動画での使用禁止|動画利用禁止|収益化不可|収益化禁止|YouTube(?:での)?(?:使用|収益化)(?:不可|禁止|NG)/i.test(descText);
-  const streamAllowed = /配信(での)?使用(OK|可|可能)|配信BGM|動画BGM(OK|可)|YouTube(での)?(使用|収益化)(OK|可|可能)|収益化(OK|可|可能)/i.test(descText);
+  const streamProhibited = STREAM_PROHIBITED_REGEX.test(descText);
+  const streamAllowed = STREAM_ALLOWED_REGEX.test(descText);
   if (streamProhibited) {
     detail.streamingUse = "Prohibited";
     detail.termsClues.push("영상 및 방송 송출 사용 금지");
@@ -542,8 +566,8 @@ function applyLicenseAndVocalAnalysis(detail: BoothItemDetail, descText: string,
     detail.termsClues.push("유튜브 영상 및 스트리밍 방송 송출 허용");
   }
 
-  const creditRequired = /クレジット(表記)?必須|クレジットを記載/i.test(descText);
-  const creditOptional = /クレジット表記(は)?不要|クレジット不要|クレジット任意/i.test(descText);
+  const creditRequired = CREDIT_REQUIRED_REGEX.test(descText);
+  const creditOptional = CREDIT_OPTIONAL_REGEX.test(descText);
   if (creditRequired) {
     detail.creditRequirement = "Required";
     detail.termsClues.push(
@@ -625,12 +649,15 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
   detail.url = canonicalUrl;
 
   const cached = inspectCache.get(canonicalUrl);
-  if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
-    return { ...cached.detail, cached: true };
+  if (cached) {
+    if (Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+      return { ...cached.detail, cached: true };
+    }
+    inspectCache.delete(canonicalUrl);
   }
 
   try {
-    const idMatch = parsedUrl.pathname.match(/\/items\/(\d+)(?:\/|$)/);
+    const idMatch = parsedUrl.pathname.match(ITEM_PATH_ID_REGEX);
     const itemJson = idMatch ? await fetchBoothItemJson(idMatch[1]) : null;
 
     if (itemJson) {
@@ -651,7 +678,7 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
       detail.tracks = flattenTracks(itemJson);
 
       const descText = String(itemJson.description || "");
-      const normalizedDesc = descText.replace(/\s+/g, " ").trim();
+      const normalizedDesc = descText.replace(WHITESPACE_REGEX, " ").trim();
       detail.descriptionSnippet = normalizedDesc.slice(0, 350) + (normalizedDesc.length > 350 ? "..." : "");
       const trackText = detail.tracks.map(t => `${t.title} ${t.artist || ""}`).join(" ");
       applyLicenseAndVocalAnalysis(detail, descText, `${detail.tags.join(" ")} ${trackText}`);
@@ -671,12 +698,13 @@ export async function inspectBoothItem(itemUrl: string): Promise<BoothItemDetail
 
     const ogTitle = $("meta[property='og:title']").attr("content") || "";
     const ogTitlePart = ogTitle.includes(" - ") ? ogTitle.split(" - ")[0].trim() : ogTitle.trim();
-    detail.title = $("h2.font-bold").first().text().trim() || ogTitlePart || $("title").text().split(" - ")[0].trim() || "";
+    const titleParts = $("title").text().split(" - ");
+    detail.title = $("h2.font-bold").first().text().trim() || ogTitlePart || titleParts[0]?.trim() || "";
     detail.price = $(".item-price").first().text().trim() || $(".price").first().text().trim();
-    detail.shopName = $(".shop-name").first().text().trim() || $("title").text().split(" - ")[1]?.trim() || "";
+    detail.shopName = $(".shop-name").first().text().trim() || titleParts[1]?.trim() || "";
 
     const descText = $(".description").text().trim() || $("meta[property='og:description']").attr("content") || "";
-    const normalizedDesc = descText.replace(/\s+/g, " ").trim();
+    const normalizedDesc = descText.replace(WHITESPACE_REGEX, " ").trim();
     detail.descriptionSnippet = normalizedDesc.slice(0, 350) + (normalizedDesc.length > 350 ? "..." : "");
 
     applyLicenseAndVocalAnalysis(detail, descText, "");

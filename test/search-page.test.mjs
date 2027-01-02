@@ -54,3 +54,50 @@ test("비허용 shopUrl과 thumbnailUrl은 제거하고 규약 혼재 시 더 �
   assert.equal(detail.streamingUse, "Prohibited");
   assert.equal(detail.creditRequirement, "Required");
 });
+
+test("500円·¥, 가격을 무료(0엔)나 NaN으로 오인하지 않고 0円·無料만 무료로 판정한다", async () => {
+  const cards = [
+    `<div class="item-card__wrap"><div class="item-card__title"><a href="https://booth.pm/ja/items/10">初音ミク ボーカル曲A</a></div>500円</div>`,
+    `<div class="item-card__wrap"><div class="item-card__title"><a href="https://booth.pm/ja/items/11">初音ミク ボーカル曲B</a></div>¥,</div>`,
+    `<div class="item-card__wrap"><div class="item-card__title"><a href="https://booth.pm/ja/items/12">初音ミク ボーカル曲C</a></div>0円</div>`,
+    `<div class="item-card__wrap"><div class="item-card__title"><a href="https://booth.pm/ja/items/13">初音ミク ボーカル曲D</a></div>無料配布</div>`
+  ].join("");
+  reply(`<html><body>${cards}</body></html>`);
+  const res = await search("가격 경계 검증");
+  assert.equal(res.items.length, 4);
+  const byId = Object.fromEntries(res.items.map(it => [it.id, it]));
+  assert.equal(byId["10"].isFree, false);
+  assert.equal(byId["10"].numericPrice, -1);
+  assert.equal(byId["11"].isFree, false);
+  assert.equal(byId["11"].numericPrice, -1);
+  assert.equal(byId["12"].isFree, true);
+  assert.equal(byId["12"].numericPrice, 0);
+  assert.equal(byId["13"].isFree, true);
+  assert.equal(byId["13"].numericPrice, 0);
+});
+
+test("잘못된 data-original 썸네일은 img[src]로 폴백하고 멀티라인 BGM素材 본문을 Instrumental로 판정한다", async () => {
+  const card = `<div class="item-card__wrap"><div class="item-card__title"><a href="https://booth.pm/ja/items/20">初音ミク ボーカル曲E</a></div><div data-original="javascript:alert(1)"></div><img src="https://booth.pximg.net/fallback.jpg">¥ 500</div>`;
+  reply(`<html><body>${card}</body></html>`);
+  const res = await search("썸네일 폴백 검증");
+  assert.equal(res.items.length, 1);
+  assert.equal(res.items[0].thumbnailUrl, "https://booth.pximg.net/fallback.jpg");
+
+  axios.defaults.adapter = async config => ({
+    data: {
+      name: "Night Loop Pack",
+      price: "300 JPY",
+      shop: { name: "Loop Shop" },
+      variations: [{ type: "digital", name: "DL", price: 300 }],
+      description: "収録内容\nゲーム・配信向けBGM素材です。\nWAV形式で収録。"
+    },
+    status: 200,
+    statusText: "",
+    headers: { "content-type": "application/json" },
+    config
+  });
+  const detail = await inspectBoothItem("https://booth.pm/ja/items/88888");
+  assert.equal(detail.vocalType, "Instrumental");
+  assert.equal(detail.isVocal, false);
+  assert.deepEqual(detail.audioFormats, ["WAV"]);
+});
