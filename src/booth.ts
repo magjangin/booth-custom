@@ -300,6 +300,20 @@ function classifyDistribution(digitalOnly: boolean, hasCdMarker: boolean, hasDlM
   return hasDlMarker ? "digital_only" : "unknown";
 }
 
+function toSafeImageUrl(raw: string | undefined): string {
+  if (!raw) return "";
+  const candidate = raw.trim();
+  if (!candidate || CONTROL_CHAR_REGEX.test(candidate)) return "";
+  const normalized = candidate.startsWith("//") ? `https:${candidate}` : candidate;
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    return parsed.toString();
+  } catch {
+    return "";
+  }
+}
+
 /** 검색 결과 카드 하나를 읽는다. 상품이 아니거나 효과음·반주만 있는 것(vocalOnly)이면 null. */
 function parseSearchCard($: CheerioPage, wrap: CheerioNode, vocalOnly: boolean, digitalOnly: boolean): SearchCard | null {
   const link = readCardTitle($, wrap);
@@ -326,9 +340,11 @@ function parseSearchCard($: CheerioPage, wrap: CheerioNode, vocalOnly: boolean, 
     shopName,
     shopUrl,
     itemUrl,
-    thumbnailUrl: $(wrap).find("[data-original]").attr("data-original") ||
+    thumbnailUrl: toSafeImageUrl(
+      $(wrap).find("[data-original]").attr("data-original") ||
       $(wrap).find("[data-src]").attr("data-src") ||
-      $(wrap).find("img").attr("src") || "",
+      $(wrap).find("img").attr("src")
+    ),
     category,
     isVocal,
     vocalType,
